@@ -60,7 +60,7 @@ DEFAULT_WX_STALENESS_MAX_AGE = 10  # minutes
 
 # APRS-IS login banner
 APRS_SOFTWARE_NAME = "homeassistant-aprs-is"
-APRS_SOFTWARE_VERSION = "0.1.0"
+# The version sent with it is read from manifest.json at connect time.
 
 # APRS destination / TOCALL — identifies this software to the network.
 # APZ prefix = experimental/unregistered per the APRS spec.
