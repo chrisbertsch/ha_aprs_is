@@ -33,6 +33,7 @@ from .const import (
     CONF_PORT,
     CONF_POSITION_TYPE,
     CONF_STATIONS,
+    CONF_TOTP_WINDOW,
     CONF_TX_PRIMARY,
     CONF_WEATHER_STATIONS,
     CONF_WX_BEACON_COMMENT,
@@ -62,6 +63,7 @@ from .const import (
     DEFAULT_KISS_PORT,
     DEFAULT_KISS_RF_PATH,
     DEFAULT_PORT,
+    DEFAULT_TOTP_WINDOW,
     DEFAULT_TX_PRIMARY,
     DEFAULT_WX_BEACON_INTERVAL,
     DEFAULT_WX_STALENESS_MAX_AGE,
@@ -74,6 +76,8 @@ from .const import (
     POSITION_TYPE_GEO_LOCATION,
     POSITION_TYPE_NONE,
     RECEIVE_ONLY_PASSCODE,
+    TOTP_WINDOW_MAX,
+    TOTP_WINDOW_MIN,
     TRANSPORT_AUTO,
     TRANSPORT_BOTH,
     TX_PRIMARY_APRS_IS,
@@ -878,10 +882,39 @@ class AprsIsOptionsFlow(OptionsFlow):
         menu_options = ["add_totp"]
         if users:
             menu_options.append("remove_totp")
+        menu_options.append("totp_settings")
         return self.async_show_menu(
             step_id="totp",
             menu_options=menu_options,
             description_placeholders={"users": ", ".join(users) if users else "none"},
+        )
+
+    async def async_step_totp_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(
+                data={
+                    **self.config_entry.options,
+                    CONF_TOTP_WINDOW: int(user_input[CONF_TOTP_WINDOW]),
+                }
+            )
+        current = self.config_entry.options.get(CONF_TOTP_WINDOW, DEFAULT_TOTP_WINDOW)
+        return self.async_show_form(
+            step_id="totp_settings",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_TOTP_WINDOW, default=current): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=TOTP_WINDOW_MIN,
+                            max=TOTP_WINDOW_MAX,
+                            step=1,
+                            unit_of_measurement="min",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                }
+            ),
         )
 
     async def async_step_add_totp(
@@ -926,7 +959,8 @@ class AprsIsOptionsFlow(OptionsFlow):
 
         if user_input is not None:
             code = str(user_input.get("code", "")).replace(" ", "").strip()
-            if matching_step(secret, code) is not None:
+            window = self.config_entry.options.get(CONF_TOTP_WINDOW, DEFAULT_TOTP_WINDOW)
+            if matching_step(secret, code, window_minutes=window) is not None:
                 await store.async_add(base, secret)
                 return self.async_create_entry(data=dict(self.config_entry.options))
             errors["code"] = "invalid_code"

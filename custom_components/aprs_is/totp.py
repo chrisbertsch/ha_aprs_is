@@ -14,21 +14,21 @@ import re
 import secrets
 import struct
 import time
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, urlencode
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    DEFAULT_TOTP_WINDOW,
     DOMAIN,
     TOTP_DIGITS,
     TOTP_FAILURE_WINDOW,
     TOTP_FUTURE_STEPS,
     TOTP_ISSUER,
-    TOTP_LOCKOUT_SECONDS,
+    TOTP_LOCKOUT_DURATIONS,
     TOTP_MAX_FAILURES,
-    TOTP_PAST_STEPS,
     TOTP_STATUS_INVALID,
     TOTP_STATUS_LOCKED_OUT,
     TOTP_STATUS_NOT_CONFIGURED,
@@ -75,10 +75,21 @@ def time_step(now: float) -> int:
     return int(now // TOTP_STEP)
 
 
-def matching_step(secret: str, code: str, now: float | None = None) -> int | None:
+def past_steps(window_minutes: float) -> int:
+    """Number of past time steps a window of ``window_minutes`` covers."""
+    return max(0, int(window_minutes * 60 // TOTP_STEP))
+
+
+def matching_step(
+    secret: str,
+    code: str,
+    now: float | None = None,
+    window_minutes: float = DEFAULT_TOTP_WINDOW,
+) -> int | None:
     """Newest time step in the accepted window whose code equals ``code``."""
     current = time_step(_now() if now is None else now)
-    for step in range(current + TOTP_FUTURE_STEPS, current - TOTP_PAST_STEPS - 1, -1):
+    oldest = current - past_steps(window_minutes)
+    for step in range(current + TOTP_FUTURE_STEPS, oldest - 1, -1):
         if hmac.compare_digest(hotp(secret, step), code):
             return step
     return None
@@ -116,6 +127,14 @@ def provisioning_uri(secret: str, callsign: str) -> str:
 # Persistent per-callsign state
 # ---------------------------------------------------------------------------
 
+class VerifyResult(NamedTuple):
+    """Outcome of ``TotpStore.verify``."""
+
+    status: str
+    # Seconds of the lockout this attempt started, or None if it didn't start one.
+    locked_for: int | None = None
+
+
 class TotpStore:
     """Secrets and replay/lockout state for enrolled base callsigns.
 
@@ -143,6 +162,7 @@ class TotpStore:
                 "last_step": int(user.get("last_step", 0)),
                 "failures": [float(ts) for ts in user.get("failures", [])],
                 "locked_until": float(user.get("locked_until", 0)),
+                "lockouts": int(user.get("lockouts", 0)),
             }
             for call, user in data.get("users", {}).items()
         }
@@ -180,6 +200,7 @@ class TotpStore:
             "last_step": 0,
             "failures": [],
             "locked_until": 0.0,
+            "lockouts": 0,
         }
         await self._async_save()
 
@@ -189,37 +210,50 @@ class TotpStore:
 
     # Verification ---------------------------------------------------------
 
-    def verify(self, callsign: str, code: str, now: float | None = None) -> str:
-        """Check ``code`` for ``callsign`` and mark it used. Returns a TOTP status."""
+    def verify(
+        self,
+        callsign: str,
+        code: str,
+        now: float | None = None,
+        window_minutes: float = DEFAULT_TOTP_WINDOW,
+    ) -> VerifyResult:
+        """Check ``code`` for ``callsign`` and mark it used."""
         base = base_callsign(callsign)
         user = self._users.get(base)
         if user is None:
-            return TOTP_STATUS_NOT_CONFIGURED
+            return VerifyResult(TOTP_STATUS_NOT_CONFIGURED)
         if now is None:
             now = _now()
 
         if now < user["locked_until"]:
-            return TOTP_STATUS_LOCKED_OUT
+            return VerifyResult(TOTP_STATUS_LOCKED_OUT)
 
-        step = matching_step(user["secret"], code, now)
+        step = matching_step(user["secret"], code, now, window_minutes)
         if step is None:
             failures = [ts for ts in user["failures"] if now - ts < TOTP_FAILURE_WINDOW]
             failures.append(now)
+            locked_for = None
             if len(failures) >= TOTP_MAX_FAILURES:
-                user["locked_until"] = now + TOTP_LOCKOUT_SECONDS
+                # Each lockout in a row lasts longer, so slow guessing (a few
+                # codes per lockout period, forever) stops paying off.
+                level = min(user["lockouts"], len(TOTP_LOCKOUT_DURATIONS) - 1)
+                locked_for = TOTP_LOCKOUT_DURATIONS[level]
+                user["locked_until"] = now + locked_for
+                user["lockouts"] += 1
                 failures = []
                 _LOGGER.warning(
                     "APRS TOTP: %d invalid codes for %s; locked out for %d minutes",
-                    TOTP_MAX_FAILURES, base, TOTP_LOCKOUT_SECONDS // 60,
+                    TOTP_MAX_FAILURES, base, locked_for // 60,
                 )
             user["failures"] = failures
             self._schedule_save()
-            return TOTP_STATUS_INVALID
+            return VerifyResult(TOTP_STATUS_INVALID, locked_for)
 
         if step <= user["last_step"]:
-            return TOTP_STATUS_REPLAYED
+            return VerifyResult(TOTP_STATUS_REPLAYED)
 
         user["last_step"] = step
         user["failures"] = []
+        user["lockouts"] = 0
         self._schedule_save()
-        return TOTP_STATUS_VALID
+        return VerifyResult(TOTP_STATUS_VALID)

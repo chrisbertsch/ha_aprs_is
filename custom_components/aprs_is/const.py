@@ -128,11 +128,18 @@ SERVICE_SEND_WX_FROM_ENTITIES = "send_wx_report_from_entities"
 TOTP_STORAGE_VERSION = 1
 TOTP_STEP = 30            # seconds per code (authenticator app default)
 TOTP_DIGITS = 6
-TOTP_PAST_STEPS = 10      # accept codes up to 5 min old: time to key one into a radio
 TOTP_FUTURE_STEPS = 1     # clock skew allowance
 TOTP_MAX_FAILURES = 5     # invalid codes within TOTP_FAILURE_WINDOW before lockout
 TOTP_FAILURE_WINDOW = 900
-TOTP_LOCKOUT_SECONDS = 900
+# Each lockout in a row lasts longer; a valid code resets to the first.
+TOTP_LOCKOUT_DURATIONS = (900, 3600, 14400, 86400)  # 15 min, 1 h, 4 h, 24 h
+# How long after the app shows a code it is still accepted (time to key it into
+# a radio). Shorter is safer: an overheard code that HA missed stays usable for
+# this long.
+CONF_TOTP_WINDOW = "totp_window"
+DEFAULT_TOTP_WINDOW = 3   # minutes
+TOTP_WINDOW_MIN = 1
+TOTP_WINDOW_MAX = 10
 TOTP_ISSUER = "APRS-IS HA"
 
 TOTP_STATUS_VALID = "valid"

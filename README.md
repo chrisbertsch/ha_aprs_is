@@ -171,7 +171,7 @@ All sensor fields are optional. Unavailable or non-numeric entities are silently
 
 ### Message authentication (TOTP)
 
-Enroll the callsigns allowed to send authenticated commands. Each one gets its own authenticator app secret. See [Message authentication (TOTP)](#message-authentication-totp) below.
+Enroll the callsigns allowed to send authenticated commands. Each one gets its own authenticator app secret. **Settings** sets how long a code stays valid (default 3 minutes). See [Message authentication (TOTP)](#message-authentication-totp) below.
 
 ## Actions (Services)
 
@@ -367,10 +367,11 @@ Secrets aren't stored with the integration's settings. They go in their own file
 
 ### How codes are checked
 
-- **5 minutes to send.** A code is accepted for 5 minutes after the app shows it, which leaves time to type it on a radio keypad. Home Assistant's clock must be correct (NTP).
+- **3 minutes to send.** A code is accepted for 3 minutes after the app shows it, which leaves time to type it on a radio keypad. You can change this from 1 to 10 minutes under **Message authentication (TOTP) → Settings**. Shorter is safer (see [Security considerations](#security-considerations)). Home Assistant's clock must be correct (NTP).
 - **Each code works once, and only newer codes work after it.** Once a code is accepted, that code and every older code for the same callsign are rejected as `replayed`. Wait for the app to show a new code before sending the next command. This survives restarts.
-- **Radio retries are recognized.** A radio resends a message (same message number) until it gets an ACK. Every copy is ACKed, but only the first copy is checked; the rest are reported as `duplicate`. A mistyped code that the radio retries counts as one failure. The same message received over both APRS-IS and the KISS TNC is a `duplicate` too.
-- **Lockout.** After 5 wrong codes in 15 minutes, every message from that callsign is rejected as `locked_out` for 15 minutes. This survives restarts. To clear a lockout early, remove the callsign and add it again.
+- **Radio retries are recognized.** A radio resends a message (same message number, same text) until it gets an ACK. Every copy is ACKed, but only the first copy is checked; the rest are reported as `duplicate`. A mistyped code that the radio retries counts as one failure. The same message received over both APRS-IS and the KISS TNC is a `duplicate` too, with or without a message number. Only an identical copy counts as a duplicate, so a fake message that reuses your next message number can't block your real one.
+- **Lockout.** After 5 wrong codes in 15 minutes, every message from that callsign is rejected as `locked_out`. Each lockout in a row lasts longer: 15 minutes, then 1 hour, 4 hours, and 24 hours from then on. A valid code resets it back to 15 minutes. This survives restarts. To clear a lockout early, remove the callsign and add it again (which creates a new secret).
+- **Warnings.** Home Assistant shows a notification titled *APRS TOTP warning* when a callsign gets locked out, and when a message arrives with a code that was already used. There is at most one warning per callsign, and a new one replaces the old.
 - The code is checked before the event rate limit (APRS-IS options) is applied. If that limit drops the event, the code is still used up.
 
 ### Event fields
@@ -445,6 +446,20 @@ The **APRS authenticated command (TOTP)** blueprint ([`blueprints/automation/apr
 - **Send reply**, with **Reply text** (default `OK: {{ command }}`): an optional confirmation message sent back to the sender.
 
 Your actions can use the variables `sender`, `base_callsign` and `command`.
+
+### Security considerations
+
+TOTP stops people who just put your callsign on a message. It doesn't make APRS private: messages, codes included, are sent in plain text, so anyone nearby on RF or watching APRS-IS can read them.
+
+- **The code proves who sent a message, not what it says.** Anyone who hears your message before Home Assistant receives it can send their own command with your code, and Home Assistant will accept theirs first. The same applies if Home Assistant never receives your message (out of range, or the TNC or APRS-IS is down): anyone who heard it can use the code until it expires. This is the main reason to keep the window short. Signs that this happened:
+  - your own message is rejected as `replayed`, and an *APRS TOTP warning* appears;
+  - with the blueprint's reply turned on, you get `OK: <something you didn't send>`.
+- **Use it for low-risk actions** such as lights, scenes or announcements. Don't use it for door locks, garage doors, alarms or anything that would be dangerous if a stranger ran it.
+- **Guessing.** With the default 3-minute window, 8 codes are valid at any moment, so a single guess has about a 1 in 125,000 chance. Lockouts that grow up to 24 hours limit an attacker to a few guesses a day, which works out to roughly a 1–2% chance in a year of constant trying. You get a warning each time it locks.
+- **Lockouts can be used against you.** Anyone can send wrong codes under your callsign to lock you out. The warning notification tells you when this happens.
+- **Secrets on disk.** Secrets are in `.storage/aprs_is.<entry id>.totp`, readable only by the Home Assistant user, but not encrypted. Protect access to your config directory and keep backups encrypted (the default).
+- **Rate limit.** If you've set an APRS-IS event rate limit, a flood of packets can make Home Assistant drop the event for your command after its code has already been used. Leave the limit at `0` (unlimited) if you rely on TOTP commands.
+- **Always check `totp_valid`.** An automation that only checks `from` or `command` has no protection at all.
 
 ## APRS-IS Filter
 

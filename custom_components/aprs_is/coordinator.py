@@ -53,6 +53,7 @@ from .const import (
     CONF_PASSCODE,
     CONF_PORT,
     CONF_STATIONS,
+    CONF_TOTP_WINDOW,
     CONF_TX_PRIMARY,
     CONF_WEATHER_STATIONS,
     CONF_WX_BEACON_COMMENT,
@@ -82,6 +83,7 @@ from .const import (
     DEFAULT_KISS_PORT,
     DEFAULT_KISS_RF_PATH,
     DEFAULT_PORT,
+    DEFAULT_TOTP_WINDOW,
     DEFAULT_TX_PRIMARY,
     DEFAULT_WX_BEACON_INTERVAL,
     DEFAULT_WX_STALENESS_MAX_AGE,
@@ -105,6 +107,7 @@ from .const import (
     TOTP_STATUS_DUPLICATE,
     TOTP_STATUS_MISSING,
     TOTP_STATUS_NOT_CONFIGURED,
+    TOTP_STATUS_REPLAYED,
     TOTP_STATUS_VALID,
     TRANSPORT_AUTO,
     TRANSPORT_BOTH,
@@ -210,8 +213,8 @@ class AprsIsCoordinator:
         # Rate limiter — sliding 1-second window of event fire timestamps
         self._rate_window: deque[float] = deque()
 
-        # Message dedup  {to_ssid: {(from_call, msgid): monotonic_ts}}
-        self._message_seen: dict[str, dict[tuple[str, str], float]] = defaultdict(dict)
+        # Message dedup  {to_ssid: {(from_call, msgid, text): monotonic_ts}}
+        self._message_seen: dict[str, dict[tuple[str, str, str], float]] = defaultdict(dict)
 
         # Outbound message ID counter (wraps at 99999)
         self._msg_id_counter: int = 0
@@ -1079,8 +1082,16 @@ class AprsIsCoordinator:
 
         # Dedup and authenticate before the first await, so a copy arriving at the
         # same moment over the other transport sees this one as already handled.
-        is_dup = bool(msgid) and self._is_duplicate_message(to_call, from_call, msgid)
-        auth = self._authenticate_message(from_call, text, is_dup)
+        # The text is part of the dedup key: radio retries are identical, but a
+        # spoofed message that guesses our next msgid isn't, so it can't make the
+        # real message look like a duplicate. Messages without a msgid are deduped
+        # too when they carry a code from an enrolled callsign (such text can't
+        # legitimately repeat), so a copy over the other transport isn't
+        # reported as a replay.
+        _, code = split_code(text)
+        dedupable = bool(msgid) or (code is not None and self.totp.has(from_call))
+        is_dup = dedupable and self._is_duplicate_message(to_call, from_call, msgid, text)
+        auth, locked_for = self._authenticate_message(from_call, text, is_dup)
 
         # ACK every copy: a radio retries because it missed our earlier ACK.
         if msgid:
@@ -1101,11 +1112,52 @@ class AprsIsCoordinator:
                 f"{DOMAIN}_{to_call}_{from_call}_{msgid or int(time.time())}"
             ),
         )
+        self._notify_totp_security(from_call, auth, locked_for)
         return auth
 
-    def _authenticate_message(self, from_call: str, text: str, is_dup: bool) -> dict[str, Any]:
+    def _notify_totp_security(
+        self, from_call: str, auth: dict[str, Any], locked_for: int | None
+    ) -> None:
+        """Raise a warning for events that can mean an attack.
+
+        One notification per callsign, replaced by the next one, so an attacker
+        can't flood the notification list.
+        """
+        base = auth["base_callsign"]
+        if locked_for is not None:
+            message = (
+                f"{base} sent too many wrong codes and is locked out for "
+                f"{_format_duration(locked_for)}. Each lockout in a row lasts "
+                "longer, up to 24 hours. If those codes weren't sent by "
+                f"{base}, someone is guessing codes.\n\n"
+                "To unlock early, remove the callsign under Message "
+                "authentication (TOTP) and add it again (this creates a new "
+                "secret)."
+            )
+        elif auth["totp_status"] == TOTP_STATUS_REPLAYED:
+            message = (
+                f"A message from {from_call} (\"{auth['command']}\") had a code "
+                "that was already used, so it was ignored.\n\n"
+                "If you sent two commands with the same code, wait for a new "
+                "code next time. Otherwise someone may have overheard the code "
+                "and used it first: check what Home Assistant did with recent "
+                "APRS commands."
+            )
+        else:
+            return
+        persistent_notification.async_create(
+            self.hass,
+            message=message,
+            title=f"APRS TOTP warning — {base}",
+            notification_id=f"{DOMAIN}_totp_security_{base}",
+        )
+
+    def _authenticate_message(
+        self, from_call: str, text: str, is_dup: bool
+    ) -> tuple[dict[str, Any], int | None]:
         """TOTP fields for an incoming message (see README, Message authentication).
 
+        Also returns the length of a lockout this message started, if any.
         Synchronous on purpose: checking a code and marking it used must not be
         interleaved with another packet.
         """
@@ -1115,6 +1167,7 @@ class AprsIsCoordinator:
         if not enrolled or code is None:
             command = text.strip()
 
+        locked_for: int | None = None
         if is_dup:
             # A radio retry or the copy from the other transport: never re-check it,
             # so a retried typo doesn't count toward lockout and a good code's retry
@@ -1125,7 +1178,8 @@ class AprsIsCoordinator:
         elif code is None:
             status = TOTP_STATUS_MISSING
         else:
-            status = self.totp.verify(base, code)
+            window = float(self.entry.options.get(CONF_TOTP_WINDOW, DEFAULT_TOTP_WINDOW))
+            status, locked_for = self.totp.verify(base, code, window_minutes=window)
 
         if enrolled and status != TOTP_STATUS_DUPLICATE:
             _LOGGER.debug("APRS TOTP %s from %s", status, from_call)
@@ -1139,7 +1193,7 @@ class AprsIsCoordinator:
             "command_normalized": " ".join(command.lower().split()),
             "base_callsign": base,
             "duplicate": is_dup,
-        }
+        }, locked_for
 
     async def _send_ack(self, from_ssid: str, to_call: str, msgid: str) -> None:
         """Send APRS message ACK via best available transport. Does not count toward tx stats."""
@@ -1306,9 +1360,9 @@ class AprsIsCoordinator:
     # ------------------------------------------------------------------
 
     def _is_duplicate_message(
-        self, to_call: str, from_call: str, msgid: str
+        self, to_call: str, from_call: str, msgid: str, text: str = ""
     ) -> bool:
-        key = (from_call.upper(), msgid)
+        key = (from_call.upper(), msgid, text)
         seen = self._message_seen[to_call.upper()]
         now = time.monotonic()
 
@@ -1366,6 +1420,15 @@ class AprsIsCoordinator:
 # ------------------------------------------------------------------
 # Packet type classifier
 # ------------------------------------------------------------------
+
+def _format_duration(seconds: int) -> str:
+    """900 -> "15 minutes", 3600 -> "1 hour", 86400 -> "24 hours"."""
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    minutes = seconds // 60
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
+
 
 def _classify_packet(packet: dict) -> str:
     """Determine logical packet type from aprslib-parsed fields."""
