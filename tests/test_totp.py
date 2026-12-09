@@ -163,7 +163,8 @@ class TestCoordinator:
         assert _last(events)["command"] == "Porch   LIGHT On"
         assert _last(events)["command_normalized"] == "porch light on"
 
-    async def test_event_data_trigger_on_normalized_command(self, hass, frozen_now):
+    async def test_event_data_trigger_on_normalized_command(self, hass, frozen_now, tmp_path):
+        hass.config.config_dir = str(tmp_path)  # HA writes its default blueprints here
         coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
         lights = async_mock_service(hass, "light", "turn_on")
         assert await async_setup_component(
