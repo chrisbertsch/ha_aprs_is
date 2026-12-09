@@ -157,6 +157,34 @@ def _last(events) -> dict:
 
 
 class TestCoordinator:
+    async def test_command_normalized(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        await _receive(coord, "KE5YIM-7", f"  Porch   LIGHT On  {_code(_SECRET_A)}")
+        assert _last(events)["command"] == "Porch   LIGHT On"
+        assert _last(events)["command_normalized"] == "porch light on"
+
+    async def test_event_data_trigger_on_normalized_command(self, hass, frozen_now):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        lights = async_mock_service(hass, "light", "turn_on")
+        assert await async_setup_component(
+            hass,
+            "automation",
+            {
+                "automation": {
+                    "triggers": [{
+                        "trigger": "event",
+                        "event_type": EVENT_MESSAGE_RECEIVED,
+                        "event_data": {"totp_valid": True, "command_normalized": "porch light on"},
+                    }],
+                    "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.porch"}}],
+                }
+            },
+        )
+        await _receive(coord, "KE5YIM-7", f"PORCH Light on {_code(_SECRET_A)}", "1")
+        await _receive(coord, "KE5YIM-7", f"PORCH Light on {_code(_SECRET_A)}", "1")  # radio retry
+        await hass.async_block_till_done()
+        assert len(lights) == 1
+
     async def test_valid_then_same_code_replayed(self, hass, frozen_now, events):
         coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
         code = _code(_SECRET_A)
@@ -513,6 +541,7 @@ class TestBlueprint:
     def _fire(hass, **data):
         base = {
             "from": "KE5YIM-7", "base_callsign": "KE5YIM", "command": "porch light on",
+            "command_normalized": "porch light on",
             "totp_valid": True, "totp_status": "valid", "duplicate": False,
         }
         hass.bus.async_fire(EVENT_MESSAGE_RECEIVED, {**base, **data})
@@ -522,7 +551,7 @@ class TestBlueprint:
         self._fire(hass)
         self._fire(hass, totp_valid=False, totp_status="duplicate", duplicate=True)
         self._fire(hass, totp_valid=False, totp_status="replayed")
-        self._fire(hass, command="porch light off")
+        self._fire(hass, command="porch light off", command_normalized="porch light off")
         await hass.async_block_till_done()
         assert len(lights) == 1
         assert len(replies) == 1

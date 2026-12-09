@@ -1134,6 +1134,9 @@ class AprsIsCoordinator:
             "totp_valid": status == TOTP_STATUS_VALID,
             "totp_status": status,
             "command": command,
+            # Lowercase, single-spaced: lets automations match in event_data
+            # without a template.
+            "command_normalized": " ".join(command.lower().split()),
             "base_callsign": base,
             "duplicate": is_dup,
         }

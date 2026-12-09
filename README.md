@@ -375,13 +375,14 @@ Secrets aren't stored with the integration's settings. They go in their own file
 
 ### Event fields
 
-`aprs_is_message_received` (and `aprs_is_packet_received` for the same message) gets five extra top-level fields for messages to your login callsign:
+`aprs_is_message_received` (and `aprs_is_packet_received` for the same message) gets six extra top-level fields for messages to your login callsign:
 
 | Field | Meaning |
 |---|---|
 | `totp_valid` | `true` only for the first copy of a correctly authenticated message with a code not used before. This is the one field to check. |
 | `totp_status` | `valid`, `invalid` (wrong code), `replayed` (code already used, or older than one used), `duplicate` (radio retry, or copy over the other transport), `missing` (no code), `not_configured` (sender not enrolled), `locked_out` |
-| `command` | Message text with the code removed, e.g. `porch light on`. For senders who aren't enrolled, the full text. |
+| `command` | Message text with the code removed, as sent, e.g. `Porch  Light on`. For senders who aren't enrolled, the full text. |
+| `command_normalized` | `command` in lowercase with extra spaces removed, e.g. `porch light on`. Match on this to ignore case. |
 | `base_callsign` | Sender without SSID, e.g. `KE5YIM` |
 | `duplicate` | `true` for a radio retry or a copy over the other transport |
 
@@ -399,6 +400,7 @@ Example:
   "totp_valid": true,
   "totp_status": "valid",
   "command": "porch light on",
+  "command_normalized": "porch light on",
   "base_callsign": "KE5YIM",
   "duplicate": false
 }
@@ -408,19 +410,18 @@ If the radio didn't get the ACK and sends the message again, that copy arrives w
 
 ### Example automation
 
-Matching `totp_valid: true` in the trigger is all the validation and dedup an automation needs: retries, copies and replays all have `totp_valid: false`, so the actions run once per command.
+Matching `totp_valid: true` in the trigger is all the validation and dedup an automation needs: retries, copies and replays all have `totp_valid: false`, so the actions run once per command. Matching `command_normalized` in the trigger too means `Porch Light ON` and `porch light on` both work, with no template. Write the value in lowercase.
 
 ```yaml
 triggers:
   - trigger: event
     event_type: aprs_is_message_received
     event_data:
-      totp_valid: true          # authenticated, first copy only
+      totp_valid: true                    # authenticated, first copy only
+      command_normalized: porch light on  # any case or spacing
 conditions:
   - condition: template
-    value_template: >
-      {{ trigger.event.data.command | lower == 'porch light on'
-         and trigger.event.data.base_callsign in ['KE5YIM', 'NOCALL'] }}
+    value_template: "{{ trigger.event.data.base_callsign in ['KE5YIM', 'NOCALL'] }}"
 actions:
   - action: light.turn_on
     target:

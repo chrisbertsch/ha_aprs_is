@@ -68,6 +68,7 @@ variables:
   sender: "{{ trigger.event.data.from }}"
   base_callsign: "{{ trigger.event.data.base_callsign }}"
   command: "{{ trigger.event.data.command }}"
+  command_normalized: "{{ trigger.event.data.command_normalized }}"
 
 triggers:
   # totp_valid is true only for the first copy of a correctly authenticated,
@@ -81,7 +82,7 @@ conditions:
   - condition: template
     value_template: >-
       {% set allowed = allowed_callsigns | map('trim') | map('upper') | list %}
-      {{ (command | lower).split() == (wanted_command | lower).split()
+      {{ command_normalized == (wanted_command | lower).split() | join(' ')
          and (allowed | length == 0 or base_callsign | upper in allowed) }}
 
 actions:
