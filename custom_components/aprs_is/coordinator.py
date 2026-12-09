@@ -6,7 +6,7 @@ import logging
 import time
 import warnings
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -31,6 +31,7 @@ from homeassistant.util.unit_conversion import (
     SpeedConverter,
     TemperatureConverter,
 )
+from serialx import open_serial_connection
 
 from .const import (
     APRS_SOFTWARE_NAME,
@@ -43,9 +44,12 @@ from .const import (
     CONF_CALLSIGN,
     CONF_EVENT_RATE_LIMIT,
     CONF_HOST,
+    CONF_KISS_BAUDRATE,
+    CONF_KISS_CONNECTION,
     CONF_KISS_HOST,
     CONF_KISS_PORT,
     CONF_KISS_RF_PATH,
+    CONF_KISS_SERIAL_PORT,
     CONF_PASSCODE,
     CONF_PORT,
     CONF_STATIONS,
@@ -74,6 +78,7 @@ from .const import (
     DEFAULT_BEACON_SYMBOL,
     DEFAULT_EVENT_RATE_LIMIT,
     DEFAULT_HOST,
+    DEFAULT_KISS_BAUDRATE,
     DEFAULT_KISS_PORT,
     DEFAULT_KISS_RF_PATH,
     DEFAULT_PORT,
@@ -87,6 +92,9 @@ from .const import (
     EVENT_PACKET_SENT,
     EVENT_POSITION_RECEIVED,
     EVENT_WEATHER_RECEIVED,
+    KISS_CONNECTION_NONE,
+    KISS_CONNECTION_SERIAL,
+    KISS_CONNECTION_TCP,
     PACKET_TYPE_BULLETIN,
     PACKET_TYPE_MESSAGE,
     PACKET_TYPE_OBJECT,
@@ -111,6 +119,34 @@ _READLINE_TIMEOUT = 130   # slightly longer than keepalive so we never block for
 _MSG_RETRY_DELAYS = (30, 60, 120, 240, 480, 960)  # seconds between retries; 6 attempts total
 
 # HA event → packet type mapping
+def redact_port_url(url: str) -> str:
+    """Return a serial port URL safe for logging.
+
+    Drops the query string and fragment (serialx URLs keep secrets such as keys
+    there) and any user:password. Local own helper rather than serialx's
+    redact_uri, which only exists in newer serialx releases than the one HA
+    2026.8 ships (1.8.2).
+    """
+    base = url.partition("#")[0].partition("?")[0]
+    scheme, sep, rest = base.partition("://")
+    if sep and "@" in (netloc := rest.partition("/")[0]):
+        base = f"{scheme}://{netloc.rpartition('@')[2]}{rest[len(netloc):]}"
+    return base
+
+
+def kiss_connection_type(options: Mapping[str, Any]) -> str:
+    """Return how the KISS TNC is connected: none, tcp or serial.
+
+    Entries created before serial support have no CONF_KISS_CONNECTION; for them
+    a non-empty KISS host means TCP.
+    """
+    if (conn := options.get(CONF_KISS_CONNECTION)) is not None:
+        return conn
+    if options.get(CONF_KISS_HOST, "").strip():
+        return KISS_CONNECTION_TCP
+    return KISS_CONNECTION_NONE
+
+
 _TYPED_EVENTS: dict[str, str] = {
     PACKET_TYPE_POSITION: EVENT_POSITION_RECEIVED,
     PACKET_TYPE_WEATHER: EVENT_WEATHER_RECEIVED,
@@ -131,7 +167,7 @@ class AprsIsCoordinator:
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
 
-        # KISS TNC TCP handles
+        # KISS TNC handles (TCP socket or serial port)
         self._kiss_reader: asyncio.StreamReader | None = None
         self._kiss_writer: asyncio.StreamWriter | None = None
         self._kiss_write_lock = asyncio.Lock()
@@ -140,6 +176,8 @@ class AprsIsCoordinator:
         self._shutdown = False
         self._connected = False
         self._kiss_connected = False
+        # True once "KISS TNC unreachable" has been logged; reset on reconnect
+        self._kiss_unreachable_logged = False
         self._connect_task: asyncio.Task | None = None
         self._kiss_connect_task: asyncio.Task | None = None
         self._keepalive_task: asyncio.Task | None = None
@@ -213,8 +251,18 @@ class AprsIsCoordinator:
         return bool(self.entry.options.get(CONF_HOST, DEFAULT_HOST).strip())
 
     @property
+    def kiss_connection(self) -> str:
+        """How the KISS TNC is connected: none, tcp or serial."""
+        return kiss_connection_type(self.entry.options)
+
+    @property
     def kiss_configured(self) -> bool:
-        return bool(self.entry.options.get(CONF_KISS_HOST, "").strip())
+        conn = self.kiss_connection
+        if conn == KISS_CONNECTION_TCP:
+            return bool(self.entry.options.get(CONF_KISS_HOST, "").strip())
+        if conn == KISS_CONNECTION_SERIAL:
+            return bool(self.entry.options.get(CONF_KISS_SERIAL_PORT, "").strip())
+        return False
 
     @property
     def kiss_connected(self) -> bool:
@@ -767,31 +815,83 @@ class AprsIsCoordinator:
             except asyncio.CancelledError:
                 return
             except Exception as exc:
-                _LOGGER.error("KISS TNC connection error: %s", exc)
+                if self._kiss_connected:
+                    backoff = 5  # was connected: restart backoff, like a clean return
+                self._log_kiss_unreachable(exc)
 
             if self._shutdown:
                 return
 
             self._kiss_connected = False
             self._notify_callbacks({"type": "kiss_connection_status"})
-            _LOGGER.info("KISS TNC: reconnecting in %ds", backoff)
+            _LOGGER.debug("KISS TNC: reconnecting in %ds", backoff)
             try:
                 await asyncio.sleep(backoff)
             except asyncio.CancelledError:
                 return
             backoff = min(backoff * 2, _RECONNECT_MAX)
 
-    async def _kiss_connect_and_listen(self) -> None:
+    @property
+    def kiss_target(self) -> str:
+        """The KISS TNC's address for log messages (serial URLs redacted)."""
+        if self.kiss_connection == KISS_CONNECTION_SERIAL:
+            url = self.entry.options.get(CONF_KISS_SERIAL_PORT, "").strip()
+            baudrate = int(self.entry.options.get(CONF_KISS_BAUDRATE, DEFAULT_KISS_BAUDRATE))
+            return f"serial port {redact_port_url(url)} @ {baudrate} baud"
         host = self.entry.options.get(CONF_KISS_HOST, "").strip()
         port = int(self.entry.options.get(CONF_KISS_PORT, DEFAULT_KISS_PORT))
+        return f"{host}:{port}"
 
-        _LOGGER.info("KISS TNC: connecting to %s:%d", host, port)
+    def _log_kiss_unreachable(self, exc: Exception) -> None:
+        """Warn once when the TNC can't be reached; later retries log at debug.
+
+        Follows HA's rule of logging unavailability once and recovery once, so a
+        TNC that stays offline (e.g. an ESPHome proxy that is powered off) does
+        not flood the log on every retry.
+        """
+        reason = str(exc) or type(exc).__name__
+        if self._kiss_unreachable_logged:
+            _LOGGER.debug("KISS TNC still unreachable at %s: %s", self.kiss_target, reason)
+            return
+        self._kiss_unreachable_logged = True
+        _LOGGER.warning(
+            "KISS TNC unreachable at %s: %s. Retrying in the background",
+            self.kiss_target,
+            reason,
+        )
+
+    async def _kiss_open(self) -> None:
+        """Open the KISS TNC connection.
+
+        Serial ports go through serialx, which handles local device paths and
+        remote ports alike: esphome-hass:// (ESPHome serial proxy, registered by
+        HA's esphome integration), socket:// and rfc2217:// (serial servers).
+        """
+        _LOGGER.debug("KISS TNC: connecting to %s", self.kiss_target)
+        if self.kiss_connection == KISS_CONNECTION_SERIAL:
+            url = self.entry.options.get(CONF_KISS_SERIAL_PORT, "").strip()
+            baudrate = int(self.entry.options.get(CONF_KISS_BAUDRATE, DEFAULT_KISS_BAUDRATE))
+            self._kiss_reader, self._kiss_writer = await asyncio.wait_for(
+                open_serial_connection(url=url, baudrate=baudrate),
+                timeout=_CONNECT_TIMEOUT,
+            )
+            return
+
+        host = self.entry.options.get(CONF_KISS_HOST, "").strip()
+        port = int(self.entry.options.get(CONF_KISS_PORT, DEFAULT_KISS_PORT))
         self._kiss_reader, self._kiss_writer = await asyncio.wait_for(
             asyncio.open_connection(host, port), timeout=_CONNECT_TIMEOUT
         )
+
+    async def _kiss_connect_and_listen(self) -> None:
+        await self._kiss_open()
         self._kiss_connected = True
         self._notify_callbacks({"type": "kiss_connection_status"})
-        _LOGGER.info("KISS TNC: connected to %s:%d", host, port)
+        if self._kiss_unreachable_logged:
+            self._kiss_unreachable_logged = False
+            _LOGGER.info("KISS TNC is reachable again at %s", self.kiss_target)
+        else:
+            _LOGGER.info("KISS TNC: connected to %s", self.kiss_target)
 
         buf = bytearray()
         in_frame = False
@@ -804,8 +904,7 @@ class AprsIsCoordinator:
                 continue
 
             if not chunk:
-                _LOGGER.warning("KISS TNC: connection closed by remote")
-                break
+                raise ConnectionError("connection closed by the TNC")
 
             for b in chunk:
                 if b == 0xC0:  # FEND

@@ -87,12 +87,23 @@ PACKET_TYPE_BULLETIN = "bulletin"
 CONF_KISS_HOST    = "kiss_host"
 CONF_KISS_PORT    = "kiss_port"
 CONF_KISS_RF_PATH = "kiss_rf_path"
+CONF_KISS_CONNECTION = "kiss_connection"
+# "serial_port" (not "kiss_serial_port") so HA's serial port list attributes the
+# port to this integration: homeassistant.components.usb.consumers looks for it.
+CONF_KISS_SERIAL_PORT = "serial_port"
+CONF_KISS_BAUDRATE = "kiss_baudrate"
 CONF_TX_PRIMARY   = "tx_primary"
 
 TX_PRIMARY_APRS_IS = "aprs_is"
 TX_PRIMARY_KISS    = "kiss_tnc"
 
+KISS_CONNECTION_NONE   = "none"
+KISS_CONNECTION_TCP    = "tcp"
+KISS_CONNECTION_SERIAL = "serial"
+
 DEFAULT_KISS_PORT    = 8001
+DEFAULT_KISS_BAUDRATE = 9600
+KISS_BAUDRATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)
 DEFAULT_KISS_RF_PATH = "WIDE1-1,WIDE2-1"
 DEFAULT_TX_PRIMARY   = TX_PRIMARY_APRS_IS
 

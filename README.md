@@ -1,13 +1,13 @@
 # APRS-IS Integration for Home Assistant
 
-Connect Home Assistant to the [APRS-IS](http://www.aprs-is.net/) network (Automatic Packet Reporting System — Internet Service). Monitor positions, weather stations, and messages for your callsigns and any other amateur radio stations you want to track. Optionally connect a local KISS TNC (e.g. [Direwolf](https://github.com/wb2osz/direwolf)) to receive simultaneously from RF and transmit over the air.
+Connect Home Assistant to the [APRS-IS](http://www.aprs-is.net/) network (Automatic Packet Reporting System — Internet Service). Monitor positions, weather stations, and messages for your callsigns and any other amateur radio stations you want to track. Optionally connect a KISS TNC, over TCP (e.g. [Direwolf](https://github.com/wb2osz/direwolf)) or a serial port (including an ESPHome serial proxy), to receive simultaneously from RF and transmit over the air.
 
 ## Requirements
 
 - Home Assistant 2026.8 or later
 - A valid amateur radio callsign and APRS-IS passcode
 - Use passcode `-1` for receive-only mode on APRS-IS (outbound still works via KISS TNC if configured)
-- Optional: a local KISS TNC accessible via TCP (e.g. Direwolf with `KISSPORT 8001`)
+- Optional: a KISS TNC, reachable over TCP (e.g. Direwolf with `KISSPORT 8001`) or a serial port (RS-232/USB on the HA host, or remotely through an ESPHome serial proxy)
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
@@ -62,14 +62,52 @@ Open the integration and click **Configure** to access the multi-step options me
 
 ### KISS TNC
 
-Connect a local KISS TNC over TCP (e.g. Direwolf) to receive APRS packets from RF simultaneously with APRS-IS and to transmit over the air.
+Connect a KISS TNC to receive APRS packets from RF simultaneously with APRS-IS and to transmit over the air.
 
 | Option | Description |
 |---|---|
-| Host | Hostname or IP of the KISS TNC (e.g. `localhost`). Leave empty to disable |
-| Port | TCP port (Direwolf default: `8001`) |
+| Connection | `None` (disabled), `TCP`, or `Serial port`. A second page then asks for the connection details |
 | RF digipeater path | AX.25 path for outbound RF packets (default: `WIDE1-1,WIDE2-1`) |
 | Primary transmit transport | Which transport to use first for outbound packets. The other is used as automatic fallback if the primary is unavailable |
+
+**TCP** (e.g. Direwolf):
+
+| Option | Description |
+|---|---|
+| Host | Hostname or IP of the KISS TNC (e.g. `localhost`) |
+| Port | TCP port (Direwolf default: `8001`) |
+
+**Serial port** (a hardware TNC such as a Kantronics, TNC-X, Mobilinkd or NinoTNC, or a radio with a built-in TNC):
+
+| Option | Description |
+|---|---|
+| Serial port | Pick a port from the list or enter one manually. The list shows ports on the Home Assistant host (RS-232 adapters, USB TNCs) and, under **Serial proxies**, ports shared by ESPHome devices. You can also enter a serial device server URL such as `socket://192.168.1.10:4001` or `rfc2217://192.168.1.10:4001` |
+| Baud rate | Must match the TNC's serial speed (default: `9600`). Not used for `socket://` URLs: set the speed on the device server |
+
+The TNC must already be in KISS mode. Many hardware TNCs start in command mode and need to be switched to KISS once (for example `KISS ON` then `RESTART` on Kantronics models). Check your TNC's manual.
+
+#### ESPHome serial proxy
+
+An [ESPHome serial proxy](https://esphome.io/components/serial_proxy/) turns an ESP32 wired to the TNC's serial port into a network serial port that Home Assistant can use, so the TNC and radio can sit away from the Home Assistant host. For RS-232 TNCs, put an RS-232 level shifter (e.g. a MAX3232 module) between the ESP32's UART pins and the TNC. Connecting them directly can damage the ESP32.
+
+```yaml
+api:
+
+uart:
+  - id: tnc_uart
+    tx_pin: GPIO17
+    rx_pin: GPIO16
+    baud_rate: 9600
+    tx_buffer_size: 512  # ESP32: room for a whole KISS frame (the proxy has no write flow control)
+
+serial_proxy:
+  - id: tnc_proxy
+    uart_id: tnc_uart
+    name: KISS TNC
+    port_type: RS232
+```
+
+After the ESPHome device is added to Home Assistant, its port appears under **Serial proxies** in the serial port list while the device is online. The serial proxy is still marked experimental in ESPHome, and a port serves one client at a time. If the ESPHome device is offline, the KISS connection keeps retrying and reconnects on its own when the device comes back.
 
 **Transmit routing:** Both APRS-IS and KISS TNC are equals — either can be set as primary with the other as fallback. The integration checks live connection state on every outbound packet, so failover and recovery are seamless and automatic. Message retry loops continue across transport changes without resetting the retry count.
 

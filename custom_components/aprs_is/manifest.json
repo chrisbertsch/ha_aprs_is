@@ -12,9 +12,12 @@
   "config_flow": true,
   "connectivity": [
     "cloud",
-    "network"
+    "network",
+    "serial"
   ],
-  "dependencies": [],
+  "dependencies": [
+    "usb"
+  ],
   "documentation": "https://github.com/chrisbertsch/ha_aprs_is",
   "integration_type": "service",
   "iot_class": "cloud_push",

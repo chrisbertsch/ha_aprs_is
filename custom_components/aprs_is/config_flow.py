@@ -22,9 +22,12 @@ from .const import (
     CONF_CALLSIGN,
     CONF_EVENT_RATE_LIMIT,
     CONF_HOST,
+    CONF_KISS_BAUDRATE,
+    CONF_KISS_CONNECTION,
     CONF_KISS_HOST,
     CONF_KISS_PORT,
     CONF_KISS_RF_PATH,
+    CONF_KISS_SERIAL_PORT,
     CONF_PASSCODE,
     CONF_PORT,
     CONF_POSITION_TYPE,
@@ -54,6 +57,7 @@ from .const import (
     DEFAULT_BEACON_SYMBOL,
     DEFAULT_EVENT_RATE_LIMIT,
     DEFAULT_HOST,
+    DEFAULT_KISS_BAUDRATE,
     DEFAULT_KISS_PORT,
     DEFAULT_KISS_RF_PATH,
     DEFAULT_PORT,
@@ -61,6 +65,10 @@ from .const import (
     DEFAULT_WX_BEACON_INTERVAL,
     DEFAULT_WX_STALENESS_MAX_AGE,
     DOMAIN,
+    KISS_BAUDRATES,
+    KISS_CONNECTION_NONE,
+    KISS_CONNECTION_SERIAL,
+    KISS_CONNECTION_TCP,
     POSITION_TYPE_DEVICE_TRACKER,
     POSITION_TYPE_GEO_LOCATION,
     POSITION_TYPE_NONE,
@@ -70,6 +78,7 @@ from .const import (
     TX_PRIMARY_APRS_IS,
     TX_PRIMARY_KISS,
 )
+from .coordinator import kiss_connection_type
 
 _WX_ENTITY_KEYS = (
     CONF_WX_ENT_TEMP,
@@ -208,6 +217,8 @@ class AprsIsConfigFlow(ConfigFlow, domain=DOMAIN):
 class AprsIsOptionsFlow(OptionsFlow):
     """Multi-step options flow."""
 
+    _kiss_options: dict[str, Any]
+
     # ------------------------------------------------------------------
     # Top-level menu
     # ------------------------------------------------------------------
@@ -276,34 +287,34 @@ class AprsIsOptionsFlow(OptionsFlow):
     async def async_step_kiss_tnc(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Choose how the KISS TNC is connected, plus the settings shared by both."""
+        current = self.config_entry.options
         if user_input is not None:
-            host = user_input.get(CONF_KISS_HOST, "").strip()
-            updated = {
-                **self.config_entry.options,
-                CONF_KISS_HOST: host,
-                CONF_KISS_PORT: int(user_input.get(CONF_KISS_PORT, DEFAULT_KISS_PORT)),
+            conn = user_input.get(CONF_KISS_CONNECTION, KISS_CONNECTION_NONE)
+            self._kiss_options = {
+                **current,
+                CONF_KISS_CONNECTION: conn,
                 CONF_KISS_RF_PATH: user_input.get(CONF_KISS_RF_PATH, DEFAULT_KISS_RF_PATH).strip(),
                 CONF_TX_PRIMARY: user_input.get(CONF_TX_PRIMARY, DEFAULT_TX_PRIMARY),
             }
-            return self.async_create_entry(data=updated)
+            if conn == KISS_CONNECTION_TCP:
+                return await self.async_step_kiss_tnc_tcp()
+            if conn == KISS_CONNECTION_SERIAL:
+                return await self.async_step_kiss_tnc_serial()
+            return self._async_save_kiss_options()
 
-        current = self.config_entry.options
         return self.async_show_form(
             step_id="kiss_tnc",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(
-                        CONF_KISS_HOST,
-                        default=current.get(CONF_KISS_HOST, ""),
-                    ): selector.TextSelector(
-                        selector.TextSelectorConfig(autocomplete="off")
-                    ),
-                    vol.Optional(
-                        CONF_KISS_PORT,
-                        default=current.get(CONF_KISS_PORT, DEFAULT_KISS_PORT),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=1, max=65535, mode=selector.NumberSelectorMode.BOX,
+                    vol.Required(
+                        CONF_KISS_CONNECTION,
+                        default=kiss_connection_type(current),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[KISS_CONNECTION_NONE, KISS_CONNECTION_TCP, KISS_CONNECTION_SERIAL],
+                            translation_key=CONF_KISS_CONNECTION,
+                            mode=selector.SelectSelectorMode.LIST,
                         )
                     ),
                     vol.Optional(
@@ -331,6 +342,89 @@ class AprsIsOptionsFlow(OptionsFlow):
                 }
             ),
         )
+
+    async def async_step_kiss_tnc_tcp(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """KISS over TCP (e.g. Direwolf)."""
+        if user_input is not None:
+            self._kiss_options[CONF_KISS_HOST] = user_input.get(CONF_KISS_HOST, "").strip()
+            self._kiss_options[CONF_KISS_PORT] = int(user_input.get(CONF_KISS_PORT, DEFAULT_KISS_PORT))
+            return self._async_save_kiss_options()
+
+        current = self.config_entry.options
+        return self.async_show_form(
+            step_id="kiss_tnc_tcp",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_KISS_HOST,
+                        default=current.get(CONF_KISS_HOST, ""),
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(autocomplete="off")
+                    ),
+                    vol.Optional(
+                        CONF_KISS_PORT,
+                        default=current.get(CONF_KISS_PORT, DEFAULT_KISS_PORT),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=1, max=65535, mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_kiss_tnc_serial(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """KISS over a serial port: local, ESPHome serial proxy, or serial server URL."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                baudrate = int(str(user_input.get(CONF_KISS_BAUDRATE, DEFAULT_KISS_BAUDRATE)).strip())
+            except ValueError:
+                baudrate = 0
+            if baudrate <= 0:
+                errors[CONF_KISS_BAUDRATE] = "invalid_baudrate"
+            else:
+                self._kiss_options[CONF_KISS_SERIAL_PORT] = user_input[CONF_KISS_SERIAL_PORT].strip()
+                self._kiss_options[CONF_KISS_BAUDRATE] = baudrate
+                return self._async_save_kiss_options()
+
+        current = user_input or self.config_entry.options
+        return self.async_show_form(
+            step_id="kiss_tnc_serial",
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_KISS_SERIAL_PORT): selector.SerialPortSelector(),
+                        vol.Required(
+                            CONF_KISS_BAUDRATE, default=str(DEFAULT_KISS_BAUDRATE)
+                        ): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=[str(b) for b in KISS_BAUDRATES],
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                                custom_value=True,
+                            )
+                        ),
+                    }
+                ),
+                {
+                    CONF_KISS_SERIAL_PORT: current.get(CONF_KISS_SERIAL_PORT),
+                    CONF_KISS_BAUDRATE: str(current.get(CONF_KISS_BAUDRATE, DEFAULT_KISS_BAUDRATE)),
+                },
+            ),
+        )
+
+    def _async_save_kiss_options(self) -> ConfigFlowResult:
+        options = self._kiss_options
+        if options[CONF_KISS_CONNECTION] != KISS_CONNECTION_SERIAL:
+            # HA's serial port list attributes a port to every entry whose options
+            # hold one, so drop it rather than leave a stale claim behind.
+            options.pop(CONF_KISS_SERIAL_PORT, None)
+        return self.async_create_entry(data=options)
 
     # ------------------------------------------------------------------
     # Station Beacon
