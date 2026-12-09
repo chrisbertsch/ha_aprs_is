@@ -63,7 +63,7 @@ class AprsDeviceTracker(TrackerEntity):
             name=self._callsign,
             manufacturer="APRS-IS",
             model="My Station" if coordinator.is_my_callsign(self._callsign) else "Tracked Station",
-            via_device=(DOMAIN, coordinator.callsign),
+            via_device_id=coordinator.connection_device_id,
         )
 
     async def async_added_to_hass(self) -> None:

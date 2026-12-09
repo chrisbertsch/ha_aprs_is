@@ -74,7 +74,7 @@ class AprsWeatherEntity(WeatherEntity):
             name=self._callsign,
             manufacturer="APRS-IS",
             model="Weather Station",
-            via_device=(DOMAIN, coordinator.callsign),
+            via_device_id=coordinator.connection_device_id,
         )
 
     async def async_added_to_hass(self) -> None:

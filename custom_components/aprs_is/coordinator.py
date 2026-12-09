@@ -179,6 +179,13 @@ class AprsIsCoordinator:
         # Entity update callbacks registered by platform entities
         self._callbacks: list[Callable[[dict], None]] = []
 
+        # Device registry id of the connection device; set in async_setup_entry and
+        # used as via_device_id by all sub-devices.
+        self.connection_device_id: str | None = None
+
+        # Credentials this coordinator was started with; a change means a full reload.
+        self.started_with_data: dict[str, Any] = dict(entry.data)
+
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------

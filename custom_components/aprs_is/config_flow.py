@@ -163,7 +163,8 @@ class AprsIsConfigFlow(ConfigFlow, domain=DOMAIN):
                 if callsign != entry.unique_id:
                     await self.async_set_unique_id(callsign)
                     self._abort_if_unique_id_configured()
-                return self.async_update_reload_and_abort(
+                # The entry's update listener schedules the reload.
+                return self.async_update_and_abort(
                     entry,
                     unique_id=callsign,
                     title=callsign,

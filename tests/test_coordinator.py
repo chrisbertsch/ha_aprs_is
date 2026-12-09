@@ -1,7 +1,7 @@
 """Coordinator tests using a real HA instance (pytest-homeassistant-custom-component)."""
 import pytest
 from unittest.mock import AsyncMock, MagicMock
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 from homeassistant.core import HomeAssistant
 
 from custom_components.aprs_is.const import (

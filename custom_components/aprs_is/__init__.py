@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_NOGATE,
@@ -41,6 +42,8 @@ from .const import (
 from .coordinator import AprsIsCoordinator, _wx_data_from_entity_options
 
 type AprsIsConfigEntry = ConfigEntry[AprsIsCoordinator]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.DEVICE_TRACKER, Platform.GEO_LOCATION, Platform.WEATHER]
 
@@ -157,46 +160,62 @@ _SEND_POSITION_SCHEMA = vol.Schema(
 )
 
 
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register domain actions once; they stay registered for the HA session.
+
+    Each call resolves a currently loaded entry at call time (see _get_coordinator),
+    so actions fail with a clear error instead of hitting an unloaded entry.
+    """
+    _register_services(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: AprsIsConfigEntry) -> bool:
     coordinator = AprsIsCoordinator(hass, entry)
     entry.runtime_data = coordinator
+    _async_register_connection_device(hass, entry, coordinator)
     await coordinator.async_start()
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _register_services(hass)
 
     return True
 
 
+def _async_register_connection_device(
+    hass: HomeAssistant, entry: AprsIsConfigEntry, coordinator: AprsIsCoordinator
+) -> None:
+    """Register the parent connection device and remember its registry id.
+
+    Sub-devices reference it via ``via_device_id``, which needs the device to exist
+    in the registry before any platform adds its entities.
+    """
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, coordinator.callsign)},
+        name=f"{coordinator.callsign} APRS-IS",
+        manufacturer="APRS-IS",
+        model="Connection",
+    )
+    coordinator.connection_device_id = device.id
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: AprsIsConfigEntry) -> bool:
     await entry.runtime_data.async_stop()
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-    # Remove services only when the last entry is unloaded
-    if unload_ok and not hass.config_entries.async_entries(DOMAIN):
-        for svc in (
-            SERVICE_SEND_MESSAGE,
-            SERVICE_SEND_BULLETIN,
-            SERVICE_SEND_ANNOUNCEMENT,
-            SERVICE_SEND_WX_REPORT,
-            SERVICE_SEND_WX_FROM_ENTITIES,
-            SERVICE_SEND_OBJECT,
-            SERVICE_DELETE_OBJECT,
-            SERVICE_SEND_POSITION,
-        ):
-            hass.services.async_remove(DOMAIN, svc)
-
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def _async_options_updated(
     hass: HomeAssistant, entry: AprsIsConfigEntry
 ) -> None:
-    """On options change: clean up removed callsign devices, reload entity platforms,
-    then reconnect TCP so the updated filter string takes effect.
-    The coordinator stays alive throughout so existing entities are minimally disrupted.
+    """Handle any config entry update (options flow or reconfigure).
+
+    Always cleans up devices for callsigns that are no longer configured. If the
+    login credentials changed (reconfigure flow), schedules a full reload so the
+    coordinator starts fresh. Otherwise (options change), reloads entity platforms
+    and reconnects TCP so the updated filter string takes effect, keeping the
+    coordinator alive so existing entities are minimally disrupted.
     """
     coordinator: AprsIsCoordinator = entry.runtime_data
 
@@ -216,16 +235,25 @@ async def _async_options_updated(
                 dev_reg.async_remove_device(device.id)
                 break
 
+    if dict(entry.data) != coordinator.started_with_data:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
+
     await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    _async_register_connection_device(hass, entry, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await coordinator.async_reconnect()
 
 
 def _get_coordinator(hass: HomeAssistant, from_call: str | None) -> AprsIsCoordinator:
-    """Find the coordinator that owns from_call, falling back to the first entry."""
-    entries = hass.config_entries.async_entries(DOMAIN)
+    """Find the loaded coordinator that owns from_call, falling back to the first one.
+
+    Only loaded entries are considered: a disabled or failed entry has no running
+    coordinator, so routing an action to it would silently go nowhere.
+    """
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
-        raise ServiceValidationError("No APRS-IS integration is configured")
+        raise ServiceValidationError("No APRS-IS integration is loaded")
 
     if from_call:
         base = from_call.upper().split("-")[0]
@@ -241,10 +269,7 @@ def _get_coordinator(hass: HomeAssistant, from_call: str | None) -> AprsIsCoordi
 
 
 def _register_services(hass: HomeAssistant) -> None:
-    """Register domain services (idempotent — skipped if already registered)."""
-    if hass.services.has_service(DOMAIN, SERVICE_SEND_MESSAGE):
-        return
-
+    """Register domain services. Called once from async_setup."""
     async def handle_send_message(call: ServiceCall) -> None:
         coord = _get_coordinator(hass, call.data.get("from_call"))
         await coord.async_send_message(
