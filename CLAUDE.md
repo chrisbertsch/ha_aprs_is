@@ -20,7 +20,7 @@ custom_components/aprs_is/
   weather.py           # WeatherEntity entities
   symbols.py           # APRS symbol table lookup (aprs_symbol_name helper)
   const.py             # All constants (no logic)
-  manifest.json        # HACS/HA manifest (aprslib==0.7.2)
+  manifest.json        # HA manifest (aprslib>=0.7.2)
   services.yaml        # Action UI descriptors
   strings.json         # UI strings (source of truth)
   translations/en.json # English translation (mirrors strings.json exactly)
@@ -135,7 +135,7 @@ APRS-IS can deliver the same message multiple times. The coordinator keeps a rol
 - **Virtual env**: `.venv/` at repo root — `source .venv/bin/activate`
 - **Linter**: ruff. Install if needed: `pip install ruff`. Run: `ruff check --fix custom_components/aprs_is/`
 - **Syntax check**: `python -c "import ast, pathlib; [ast.parse(f.read_text()) for f in pathlib.Path('custom_components/aprs_is').glob('*.py')]"` (use venv Python — system Python is too old for 3.14 syntax)
-- **aprslib version**: 0.7.2 (0.7.3 does not exist — do not bump without checking PyPI)
+- **aprslib version**: the manifest requires `aprslib>=0.7.2`, a minimum rather than a pin, because HA core's own `aprs` integration depends on aprslib (pinned `==0.7.2` in HA 2026.12) and hassfest rejects a custom integration pinning a package HA depends on. Tests pin `==0.7.2` for reproducibility. 0.7.3 does not exist — check PyPI before assuming a newer version. **If aprslib ever releases a new version, check the `speed` knots bug below**: our `/ 1.852 * 0.44704` correction would double-convert if aprslib fixes it, and with `>=` users could get the new version through HA.
 
 ## Tests
 
