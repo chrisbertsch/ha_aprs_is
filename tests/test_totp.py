@@ -19,10 +19,11 @@ from custom_components.aprs_is import totp
 from custom_components.aprs_is.const import (
     CONF_CALLSIGN,
     CONF_PASSCODE,
+    CONF_TOTP_WINDOW,
     DOMAIN,
     EVENT_MESSAGE_RECEIVED,
     EVENT_PACKET_RECEIVED,
-    TOTP_LOCKOUT_SECONDS,
+    TOTP_LOCKOUT_DURATIONS,
     TOTP_MAX_FAILURES,
     TOTP_STEP,
 )
@@ -87,9 +88,9 @@ class TestAlgorithm:
 
     @pytest.mark.parametrize(
         ("steps_ago", "accepted"),
-        [(-2, False), (-1, True), (0, True), (5, True), (10, True), (11, False)],
+        [(-2, False), (-1, True), (0, True), (3, True), (6, True), (7, False)],
     )
-    def test_window(self, steps_ago, accepted):
+    def test_window_default_3_minutes(self, steps_ago, accepted):
         code = _code(_SECRET_A, steps_ago=steps_ago)
         step = matching_step(_SECRET_A, code, _T0)
         if accepted:
@@ -253,7 +254,7 @@ class TestCoordinator:
         assert _last(events)["totp_status"] == "locked_out"
         assert _last(events)["totp_valid"] is False
 
-        frozen_now["now"] += TOTP_LOCKOUT_SECONDS + 1
+        frozen_now["now"] += TOTP_LOCKOUT_DURATIONS[0] + 1
         await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", "100")
         assert _last(events)["totp_status"] == "valid"
 
@@ -433,7 +434,7 @@ class TestOptionsFlow:
         entry.async_on_unload(entry.add_update_listener(reload_listener))
 
         result = await _open_totp_menu(hass, entry, "menu")
-        assert result["menu_options"] == ["add_totp"]
+        assert result["menu_options"] == ["add_totp", "totp_settings"]
 
         # Wrong code first: error, nothing stored.
         result = await _open_totp_menu(hass, entry, "add_totp")
@@ -474,7 +475,7 @@ class TestOptionsFlow:
         assert result["errors"] == {CONF_CALLSIGN: "already_configured"}
 
         result = await _open_totp_menu(hass, entry, "menu")
-        assert result["menu_options"] == ["add_totp", "remove_totp"]
+        assert result["menu_options"] == ["add_totp", "remove_totp", "totp_settings"]
         assert result["description_placeholders"]["users"] == "KE5YIM, NOCALL"
 
         result = await _open_totp_menu(hass, entry, "remove_totp")
@@ -579,7 +580,7 @@ class TestFlush:
         await store.async_flush()
         assert f"{DOMAIN}.abc.totp" not in hass_storage
 
-        assert store.verify("KE5YIM-7", _code(_SECRET_A)) == "valid"
+        assert store.verify("KE5YIM-7", _code(_SECRET_A)).status == "valid"
         await store.async_flush()
         users = hass_storage[f"{DOMAIN}.abc.totp"]["data"]["users"]
         assert users["KE5YIM"]["last_step"] == time_step(_T0)
@@ -589,8 +590,201 @@ class TestFlush:
         store = TotpStore(hass, "abc")
         await store.async_add("KE5YIM", _SECRET_A)
         code = _code(_SECRET_A)
-        assert store.verify("KE5YIM", code) == "valid"
+        assert store.verify("KE5YIM", code).status == "valid"
         await store.async_flush()
         again = TotpStore(hass, "abc")
         await again.async_load()
-        assert again.verify("KE5YIM", code) == "replayed"
+        assert again.verify("KE5YIM", code).status == "replayed"
+
+
+# ---------------------------------------------------------------------------
+# Hardening: dedup by text, escalating lockouts, notifications, window option
+# ---------------------------------------------------------------------------
+
+def _bad(secret: str, now: float = _T0) -> str:
+    """A code that doesn't match anywhere in a 10-minute window."""
+    valid = {hotp(secret, time_step(now) - i) for i in range(-1, 21)}
+    return next(c for c in ("000000", "111111", "222222", "333333") if c not in valid)
+
+
+async def _lock_out(coord, sender: str, secret: str, now: float, tag: str):
+    for i in range(TOTP_MAX_FAILURES):
+        await _receive(coord, sender, f"x {_bad(secret, now)}", f"{tag}{i}")
+
+
+class TestDedupByText:
+    async def test_spoofed_msgid_cannot_block_real_message(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        # Attacker guesses the radio's next msgid and sends junk first.
+        await _receive(coord, "KE5YIM-7", "junk", "42")
+        assert _last(events)["totp_status"] == "missing"
+        await _receive(coord, "KE5YIM-7", f"porch light on {_code(_SECRET_A)}", "42")
+        assert _last(events)["totp_status"] == "valid"
+        assert _last(events)["duplicate"] is False
+
+    async def test_identical_retry_still_duplicate(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        text = f"porch light on {_code(_SECRET_A)}"
+        await _receive(coord, "KE5YIM-7", text, "42")
+        await _receive(coord, "KE5YIM-7", text, "42")
+        assert _last(events)["totp_status"] == "duplicate"
+
+    async def test_copy_without_msgid_is_duplicate_not_replay(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        text = f"porch light on {_code(_SECRET_A)}"
+        await _receive(coord, "KE5YIM-7", text, None)
+        assert _last(events)["totp_status"] == "valid"
+        await _receive(coord, "KE5YIM-7", text, None)  # same packet via the other transport
+        assert _last(events)["totp_status"] == "duplicate"
+
+    async def test_unenrolled_message_without_msgid_not_deduped(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        await _receive(coord, "NOCALL", "hello", None)
+        await _receive(coord, "NOCALL", "hello", None)
+        assert _last(events)["duplicate"] is False
+
+    def test_dedup_key_includes_text(self, hass):
+        coord = AprsIsCoordinator(hass, MockConfigEntry(domain=DOMAIN, data={CONF_CALLSIGN: "KE5YIM", CONF_PASSCODE: "1"}))
+        assert coord._is_duplicate_message("KE5YIM", "NOCALL", "1", "a") is False
+        assert coord._is_duplicate_message("KE5YIM", "NOCALL", "1", "b") is False
+        assert coord._is_duplicate_message("KE5YIM", "NOCALL", "1", "a") is True
+
+
+class TestEscalatingLockout:
+    async def test_durations_escalate_and_cap(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        expected = list(TOTP_LOCKOUT_DURATIONS) + [TOTP_LOCKOUT_DURATIONS[-1]]
+        for n, duration in enumerate(expected):
+            await _lock_out(coord, "KE5YIM-7", _SECRET_A, frozen_now["now"], f"r{n}")
+            await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", f"p{n}")
+            assert _last(events)["totp_status"] == "locked_out"
+            frozen_now["now"] += duration - 1
+            await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", f"l{n}")
+            assert _last(events)["totp_status"] == "locked_out", n
+            frozen_now["now"] += 2
+
+    async def test_valid_code_resets_escalation(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        await _lock_out(coord, "KE5YIM-7", _SECRET_A, frozen_now["now"], "a")
+        frozen_now["now"] += TOTP_LOCKOUT_DURATIONS[0] + 1
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", "ok")
+        assert _last(events)["totp_status"] == "valid"
+
+        await _lock_out(coord, "KE5YIM-7", _SECRET_A, frozen_now["now"], "b")
+        frozen_now["now"] += TOTP_LOCKOUT_DURATIONS[0] + 1
+        frozen_now["now"] += TOTP_STEP
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", "ok2")
+        assert _last(events)["totp_status"] == "valid"  # back to 15 min, not 1 h
+
+    async def test_escalation_survives_restart(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        await _lock_out(coord, "KE5YIM-7", _SECRET_A, frozen_now["now"], "a")
+        frozen_now["now"] += TOTP_LOCKOUT_DURATIONS[0] + 1
+        await coord.totp.async_flush()
+
+        coord2 = AprsIsCoordinator(hass, coord.entry)
+        coord2._send_ack = AsyncMock()
+        await coord2.totp.async_load()
+        await _lock_out(coord2, "KE5YIM-7", _SECRET_A, frozen_now["now"], "b")
+        frozen_now["now"] += TOTP_LOCKOUT_DURATIONS[0] + 1
+        await _receive(coord2, "KE5YIM-7", f"x {_code(_SECRET_A, frozen_now['now'])}", "c")
+        assert _last(events)["totp_status"] == "locked_out"  # second lockout is 1 h
+
+
+class TestSecurityNotifications:
+    @staticmethod
+    def _security_calls(create, base="KE5YIM"):
+        return [
+            c.kwargs for c in create.call_args_list
+            if c.kwargs.get("notification_id") == f"{DOMAIN}_totp_security_{base}"
+        ]
+
+    async def test_lockout_notifies_once(self, hass, frozen_now):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        with patch(
+            "custom_components.aprs_is.coordinator.persistent_notification.async_create"
+        ) as create:
+            await _lock_out(coord, "KE5YIM-7", _SECRET_A, _T0, "a")
+            await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A)}", "b")  # while locked
+        calls = self._security_calls(create)
+        assert len(calls) == 1
+        assert "locked out for 15 minutes" in calls[0]["message"]
+        assert calls[0]["title"] == "APRS TOTP warning — KE5YIM"
+
+    async def test_replay_notifies(self, hass, frozen_now):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        code = _code(_SECRET_A)
+        with patch(
+            "custom_components.aprs_is.coordinator.persistent_notification.async_create"
+        ) as create:
+            await _receive(coord, "KE5YIM-7", f"garage open {code}", "1")
+            assert self._security_calls(create) == []
+            await _receive(coord, "KE5YIM-7", f"porch light on {code}", "2")
+        calls = self._security_calls(create)
+        assert len(calls) == 1
+        assert "already used" in calls[0]["message"]
+        assert "porch light on" in calls[0]["message"]
+        assert code not in calls[0]["message"]
+
+    async def test_duplicates_and_invalid_do_not_notify(self, hass, frozen_now):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        text = f"x {_code(_SECRET_A)}"
+        with patch(
+            "custom_components.aprs_is.coordinator.persistent_notification.async_create"
+        ) as create:
+            await _receive(coord, "KE5YIM-7", text, "1")
+            await _receive(coord, "KE5YIM-7", text, "1")
+            await _receive(coord, "KE5YIM-7", f"x {_bad(_SECRET_A)}", "2")
+        assert self._security_calls(create) == []
+
+    def test_format_duration(self):
+        from custom_components.aprs_is.coordinator import _format_duration
+
+        assert _format_duration(900) == "15 minutes"
+        assert _format_duration(3600) == "1 hour"
+        assert _format_duration(14400) == "4 hours"
+        assert _format_duration(86400) == "24 hours"
+
+
+class TestWindowOption:
+    async def _coord_with_window(self, hass, minutes):
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_CALLSIGN: "KE5YIM", CONF_PASSCODE: "12345"},
+            options={CONF_TOTP_WINDOW: minutes},
+        )
+        entry.add_to_hass(hass)
+        coord = AprsIsCoordinator(hass, entry)
+        coord._send_ack = AsyncMock()
+        await coord.totp.async_add("KE5YIM", _SECRET_A)
+        return coord
+
+    async def test_default_is_3_minutes(self, hass, frozen_now, events):
+        coord = await _coordinator(hass, {"KE5YIM": _SECRET_A})
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, steps_ago=7)}", "1")
+        assert _last(events)["totp_status"] == "invalid"
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, steps_ago=6)}", "2")
+        assert _last(events)["totp_status"] == "valid"
+
+    async def test_shorter_window(self, hass, frozen_now, events):
+        coord = await self._coord_with_window(hass, 1)
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, steps_ago=3)}", "1")
+        assert _last(events)["totp_status"] == "invalid"
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, steps_ago=2)}", "2")
+        assert _last(events)["totp_status"] == "valid"
+
+    async def test_longer_window(self, hass, frozen_now, events):
+        coord = await self._coord_with_window(hass, 10)
+        await _receive(coord, "KE5YIM-7", f"x {_code(_SECRET_A, steps_ago=20)}", "1")
+        assert _last(events)["totp_status"] == "valid"
+
+    async def test_options_flow_saves_window(self, hass, no_io):
+        entry = await _setup_entry(hass)
+        result = await _open_totp_menu(hass, entry, "totp_settings")
+        assert result["step_id"] == "totp_settings"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_TOTP_WINDOW: 2}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_TOTP_WINDOW] == 2
+        assert entry.options["host"] == "rotate.aprs.net"

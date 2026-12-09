@@ -234,7 +234,8 @@
         "description": "Each enrolled callsign gets its own authenticator app code. Senders put the current 6-digit code at the end of a message to the login callsign (e.g. \"porch light on 123456\"). The message events report whether it was valid, for use in automations. Any SSID of an enrolled callsign uses its code.\n\nEnrolled: {users}",
         "menu_options": {
           "add_totp": "Add callsign",
-          "remove_totp": "Remove callsign"
+          "remove_totp": "Remove callsign",
+          "totp_settings": "Settings"
         }
       },
       "add_totp": {
@@ -256,6 +257,15 @@
         },
         "data_description": {
           "code": "The 6-digit code the app currently shows."
+        }
+      },
+      "totp_settings": {
+        "title": "TOTP settings",
+        "data": {
+          "totp_window": "Code valid for"
+        },
+        "data_description": {
+          "totp_window": "How long after the app shows a code it is still accepted, to allow time to type it on a radio. Shorter is safer: a code that someone overheard but Home Assistant never received stays usable for this long."
         }
       },
       "remove_totp": {
