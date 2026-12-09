@@ -25,15 +25,19 @@ async def test_login_line_uses_manifest_version(hass: HomeAssistant, socket_enab
     login = asyncio.get_running_loop().create_future()
 
     async def server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        writer.write(b"# fake aprsc\r\n")
-        await writer.drain()
-        line = await reader.readline()
-        if not login.done():
-            login.set_result(line.decode().strip())
-        writer.write(b"# logresp KE5YIM verified, server FAKE\r\n")
-        await writer.drain()
-        await reader.read()  # hold the connection open until the test ends
-        writer.close()
+        try:
+            writer.write(b"# fake aprsc\r\n")
+            await writer.drain()
+            line = await reader.readline()
+            if not login.done():
+                login.set_result(line.decode().strip())
+            writer.write(b"# logresp KE5YIM verified, server FAKE\r\n")
+            await writer.drain()
+            await reader.read()  # hold the connection open until the test ends
+        except ConnectionError:
+            pass  # the coordinator drops the connection on unload
+        finally:
+            writer.close()
 
     srv = await asyncio.start_server(server, "127.0.0.1", 0)
     try:
