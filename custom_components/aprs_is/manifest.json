@@ -1,17 +1,26 @@
 {
   "domain": "aprs_is",
   "name": "APRS-IS",
+  "categories": [
+    "presence_location.trackers",
+    "messaging_notifications",
+    "sensors"
+  ],
   "codeowners": [
     "@chrisbertsch"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud",
+    "network"
+  ],
   "dependencies": [],
   "documentation": "https://github.com/chrisbertsch/ha_aprs_is",
   "integration_type": "service",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/chrisbertsch/ha_aprs_is/issues",
   "requirements": [
-    "aprslib==0.7.2"
+    "aprslib>=0.7.2"
   ],
   "version": "0.2.0"
 }

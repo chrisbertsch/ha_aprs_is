@@ -4,7 +4,7 @@ Context for AI-assisted development on this project.
 
 ## What this project is
 
-A HACS custom integration (`custom_components/aprs_is`) that connects Home Assistant to the APRS-IS network. It maintains a persistent TCP connection to APRS-IS and an optional concurrent TCP KISS TNC connection (e.g. Direwolf), parses incoming APRS packets via `aprslib`, and exposes HA entities for positions, weather, and messages.
+A custom integration (`custom_components/aprs_is`), distributed through the Home Assistant Marketplace (HACS on HA older than 2026.11), that connects Home Assistant to the APRS-IS network. It maintains a persistent TCP connection to APRS-IS and an optional concurrent TCP KISS TNC connection (e.g. Direwolf), parses incoming APRS packets via `aprslib`, and exposes HA entities for positions, weather, and messages.
 
 ## Repository layout
 
@@ -20,7 +20,7 @@ custom_components/aprs_is/
   weather.py           # WeatherEntity entities
   symbols.py           # APRS symbol table lookup (aprs_symbol_name helper)
   const.py             # All constants (no logic)
-  manifest.json        # HACS/HA manifest (aprslib==0.7.2)
+  manifest.json        # HA manifest (aprslib>=0.7.2)
   services.yaml        # Action UI descriptors
   strings.json         # UI strings (source of truth)
   translations/en.json # English translation (mirrors strings.json exactly)
@@ -91,6 +91,8 @@ For `send_message`, the chosen `transport` and `nogate` values are captured at c
 
 Eight actions are registered under the `aprs_is` domain: `send_message`, `send_bulletin`, `send_announcement`, `send_wx_report`, `send_wx_report_from_entities`, `send_object`, `delete_object`, and `send_position`.
 
+Actions are registered once in `async_setup` (hence `CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)`) and are never removed, per HA's guidance. `_get_coordinator()` resolves the target at call time from `hass.config_entries.async_loaded_entries(DOMAIN)` only, so a call while no entry is loaded (disabled, failed, unloaded) raises `ServiceValidationError` instead of reaching a stopped coordinator.
+
 `send_wx_report` takes raw values in specific units (°F, mph, hundredths-of-inch, etc.) — useful with templates.
 
 `send_wx_report_from_entities` takes HA entity IDs; the handler in `__init__.py` reads each entity's state and `unit_of_measurement` and converts using `homeassistant.util.unit_conversion` (`TemperatureConverter`, `PressureConverter`, `SpeedConverter`). Rain is converted with simple math (mm → hundredths of an inch). Unavailable or non-numeric entities are silently skipped.
@@ -112,7 +114,12 @@ aprslib converts raw APRS values to metric/SI in its parsed output. Do NOT assum
 Wind speed and direction for WX packets are **not** in the `weather` sub-dict. aprslib puts them at the top level as `speed` and `course`. Both `WeatherSensor._handle_callback` and `AprsWeatherEntity._handle_callback` merge these into the wx dict with the knots-correction applied.
 
 ### Device hierarchy
-All tracked callsigns and weather stations are sub-devices under the connection device using `DeviceInfo(via_device=(DOMAIN, coordinator.callsign))`. HA renders this as a device hierarchy in the UI.
+All tracked callsigns and weather stations are sub-devices under the connection device using `DeviceInfo(via_device_id=coordinator.connection_device_id)`. HA renders this as a device hierarchy in the UI.
+
+`via_device_id` takes the parent's device **registry id**, not an identifier tuple (the old `via_device=(DOMAIN, callsign)` form is deprecated and stops working in HA 2027.8; `via_device_id` needs HA 2026.8+). So `async_setup_entry` registers the connection device explicitly via `_async_register_connection_device()` before forwarding platforms and stores its id on `coordinator.connection_device_id`. The connection device's name/manufacturer/model live only in that helper; the connection sensors' `DeviceInfo` carries just its identifier.
+
+### Config entry updates and reloads
+`_async_options_updated` is the single update listener for both the options flow and the reconfigure flow. It always removes devices for callsigns no longer configured. If `entry.data` differs from `coordinator.started_with_data` (credentials changed via reconfigure), it calls `async_schedule_reload` for a clean restart; otherwise it does the lightweight platform reload + `async_reconnect()`. The reconfigure flow therefore uses `async_update_and_abort`, not `async_update_reload_and_abort` — HA warns when an entry with an update listener is also reloaded by the flow.
 
 ### Message deduplication
 APRS-IS can deliver the same message multiple times. The coordinator keeps a rolling 2-hour dedup window by `(from_call, msgid)` to suppress duplicate persistent notifications.
@@ -124,11 +131,11 @@ APRS-IS can deliver the same message multiple times. The coordinator keeps a rol
 
 ## Python / tooling
 
-- **Python 3.12+** required (HA 2026.1+). Install via pyenv if needed.
+- **Python 3.14.2+** required (HA 2026.8+, the minimum in `hacs.json`). Install via pyenv if needed.
 - **Virtual env**: `.venv/` at repo root — `source .venv/bin/activate`
 - **Linter**: ruff. Install if needed: `pip install ruff`. Run: `ruff check --fix custom_components/aprs_is/`
-- **Syntax check**: `python -c "import ast, pathlib; [ast.parse(f.read_text()) for f in pathlib.Path('custom_components/aprs_is').glob('*.py')]"` (use venv Python — system Python 3.10 chokes on 3.12 syntax)
-- **aprslib version**: 0.7.2 (0.7.3 does not exist — do not bump without checking PyPI)
+- **Syntax check**: `python -c "import ast, pathlib; [ast.parse(f.read_text()) for f in pathlib.Path('custom_components/aprs_is').glob('*.py')]"` (use venv Python — system Python is too old for 3.14 syntax)
+- **aprslib version**: the manifest requires `aprslib>=0.7.2`, a minimum rather than a pin, because HA core's own `aprs` integration depends on aprslib (pinned `==0.7.2` in HA 2026.12) and hassfest rejects a custom integration pinning a package HA depends on. Tests pin `==0.7.2` for reproducibility. 0.7.3 does not exist — check PyPI before assuming a newer version. **If aprslib ever releases a new version, check the `speed` knots bug below**: our `/ 1.852 * 0.44704` correction would double-convert if aprslib fixes it, and with `>=` users could get the new version through HA.
 
 ## Tests
 
@@ -141,10 +148,14 @@ python -m pytest tests/ -v
 
 Install test deps if needed:
 ```
-pip install pytest==9.0.3 pytest-asyncio==1.3.0 pytest-homeassistant-custom-component==0.13.331 aprslib==0.7.2
+pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2
 ```
 
-**How the test environment works**: `pytest-homeassistant-custom-component` installs a real `homeassistant` package (currently 2026.5.2) and provides a `hass` fixture that runs a full in-memory HA instance per test. Use `MockConfigEntry` from `pytest_homeassistant_custom_component.common` to create config entries. All imports work against the real packages — no stubs needed.
+**How the test environment works**: `pytest-homeassistant` is Home Assistant's official test package (published from `home-assistant/core`, versioned in lockstep with HA). Each release pins the exact `homeassistant`, `pytest` and `pytest-asyncio` versions, so it is the only test pin to bump — set it to the HA release you want to test against. It provides a `hass` fixture that runs a full in-memory HA instance per test, with custom integrations enabled by default (no `enable_custom_integrations` fixture needed). Use `MockConfigEntry` from `pytest_homeassistant.common` to create config entries. All imports work against the real packages — no stubs needed.
+
+The `[tool.pytest.ini_options]` in `pyproject.toml` follow the package README; keep `addopts = "-p no:respx"` (lets HA install its httpx alias before respx loads — without it the plugin fails to start).
+
+Do **not** install the old `pytest-homeassistant-custom-component` alongside it (overlapping fixtures). That package is discontinued; its last release pins HA 2026.10.4.
 
 **What is covered**:
 - `kiss.py` — full encode/decode + roundtrip coverage (`tests/test_kiss.py`)
@@ -152,10 +163,12 @@ pip install pytest==9.0.3 pytest-asyncio==1.3.0 pytest-homeassistant-custom-comp
 - `coordinator.py` pure functions — `_lat_to_aprs`, `_lon_to_aprs`, `_classify_packet` (`tests/test_coordinator_utils.py`)
 - `coordinator.py` packet formatters — `_build_wx_packet`, `_build_object_packet` (`tests/test_packet_formatters.py`)
 - `coordinator.py` HA-coupled logic — `_build_filter`, `_tx_order`, `_send`, `_handle_kiss_line`, `is_my_callsign`, `_is_duplicate_message`, `_check_rate_limit`, `_next_msg_id` (`tests/test_coordinator.py`)
+- End-to-end setup (`tests/test_setup.py`) — entry setup/unload with TCP mocked out, entity creation, device hierarchy (`via_device_id`), packets → entity state, options change (light path), reconfigure (full reload, connection device replaced), options/user flow entry points. An autouse fixture fails any test during which HA logs a "Detected that custom integration 'aprs_is' …" deprecation report, so new HA deprecations surface in CI.
 
 **What is NOT covered**:
 - Message retry loop (`_message_retry_loop`)
-- Config flow steps, entity callbacks, service handlers
+- Most options-flow sub-steps (station add/edit/remove, beacons, KISS TNC form validation)
+- Service handler bodies (routing to the loaded coordinator and the not-loaded error are covered in `test_setup.py`; per-action argument handling is not)
 
 CI runs the full test suite on every push and PR (`.github/workflows/validate.yml`, `test` job).
 
@@ -174,4 +187,12 @@ Copy `custom_components/aprs_is/` to `<ha-config>/custom_components/aprs_is/` an
 
 ## Releasing
 
-Use the `release` workflow (`workflow_dispatch`) in GitHub Actions. It takes a semver version input, validates it, updates `manifest.json`, commits, tags, and creates a GitHub Release. HACS picks up new versions from GitHub Releases.
+Use the `release` workflow (`workflow_dispatch`) in GitHub Actions. It takes a semver version input, validates it, updates `manifest.json`, commits, tags, and creates a GitHub Release. The Marketplace (and HACS) take the version from the latest **published GitHub Release** — a tag alone is not enough — and it must match `manifest.json` `version`. `hacs.json` `homeassistant` is the minimum HA version; the Marketplace won't offer a release to older installs.
+
+## Distribution (Marketplace / HACS)
+
+Since HA 2026.11 standalone HACS is replaced by the built-in **Marketplace** (Settings → Marketplace); HACS installs migrate automatically. Same catalog (`hacs/default`), same `hacs.json`, same CI checks (`hacs/action` with `category: integration` + hassfest, both run on push, PR and nightly). This repo is **not** in the `hacs/default` catalog: users add it with **Add from link** (needs a GitHub connection) or the README's `hacs_repository` My-link badge, which opens HACS before 2026.11 and the Marketplace after.
+
+- **README**: GitHub-only parts (badge, install steps) sit between `<!-- ha-marketplace:exclude-start -->` and `<!-- ha-marketplace:exclude-end -->`; the Marketplace (2026.12+) omits them when it shows the README.
+- **manifest `categories`** (1–3, used for Marketplace filtering): `presence_location.trackers` (same as HA core's `aprs`), `messaging_notifications`, `sensors`. `weather_alerts` is deliberately **not** used — it means forecasts/air quality/public warnings, not station observations. **`connectivity`**: `cloud` (APRS-IS) + `network` (KISS TNC over TCP). Valid values: `homeassistant/generated/integration_categories.json` and `integration_connectivity.json`; `hacs/action` fails on unknown ones.
+- **Brand**: `custom_components/aprs_is/brand/icon.png` (required).

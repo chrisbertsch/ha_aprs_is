@@ -111,9 +111,6 @@ async def async_setup_entry(
 def _connection_device(coordinator: AprsIsCoordinator) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, coordinator.callsign)},
-        name=f"{coordinator.callsign} APRS-IS",
-        manufacturer="APRS-IS",
-        model="Connection",
     )
 
 
@@ -123,7 +120,7 @@ def _station_beacon_device(coordinator: AprsIsCoordinator) -> DeviceInfo:
         name=f"{coordinator.callsign} Station Beacon",
         manufacturer="APRS-IS",
         model="Station Beacon",
-        via_device=(DOMAIN, coordinator.callsign),
+        via_device_id=coordinator.connection_device_id,
     )
 
 
@@ -134,7 +131,7 @@ def _station_device(coordinator: AprsIsCoordinator, callsign: str) -> DeviceInfo
         name=callsign.upper(),
         manufacturer="APRS-IS",
         model=model,
-        via_device=(DOMAIN, coordinator.callsign),
+        via_device_id=coordinator.connection_device_id,
     )
 
 
@@ -144,17 +141,17 @@ def _wx_station_device(coordinator: AprsIsCoordinator, callsign: str) -> DeviceI
         name=callsign.upper(),
         manufacturer="APRS-IS",
         model="Weather Station",
-        via_device=(DOMAIN, coordinator.callsign),
+        via_device_id=coordinator.connection_device_id,
     )
 
 
 def _wx_beacon_device(coordinator: AprsIsCoordinator) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, f"{coordinator.entry.entry_id}_wx_beacon")},
-        name=f"{coordinator.wx_beacon_callsign} (Weather Beacon)",
+        name=f"{coordinator.wx_beacon_callsign} Weather Beacon",
         manufacturer="APRS-IS",
         model="Weather Beacon",
-        via_device=(DOMAIN, coordinator.callsign),
+        via_device_id=coordinator.connection_device_id,
     )
 
 
@@ -164,7 +161,7 @@ def _kiss_tnc_device(coordinator: AprsIsCoordinator) -> DeviceInfo:
         name=f"{coordinator.callsign} KISS TNC",
         manufacturer="KISS TNC",
         model="TCP KISS",
-        via_device=(DOMAIN, coordinator.callsign),
+        via_device_id=coordinator.connection_device_id,
     )
 
 

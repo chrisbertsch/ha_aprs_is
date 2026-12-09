@@ -89,7 +89,7 @@ class AprsGeolocationEntity(GeolocationEvent):
             name=self._callsign,
             manufacturer="APRS-IS",
             model=model,
-            via_device=(DOMAIN, coordinator.callsign),
+            via_device_id=coordinator.connection_device_id,
         )
 
     # ------------------------------------------------------------------

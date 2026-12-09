@@ -4,23 +4,38 @@ Connect Home Assistant to the [APRS-IS](http://www.aprs-is.net/) network (Automa
 
 ## Requirements
 
-- Home Assistant 2026.1 or later
+- Home Assistant 2026.8 or later
 - A valid amateur radio callsign and APRS-IS passcode
 - Use passcode `-1` for receive-only mode on APRS-IS (outbound still works via KISS TNC if configured)
 - Optional: a local KISS TNC accessible via TCP (e.g. Direwolf with `KISSPORT 8001`)
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### HACS (Custom Repository)
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=chrisbertsch&repository=ha_aprs_is&category=integration)
 
-1. In HACS, go to **Integrations → Custom repositories**
-2. Add this repository URL with category **Integration**
+The button opens this repository in your own Home Assistant and offers to add it: in the Marketplace on Home Assistant 2026.11 and later, or in HACS on older versions.
+
+### Marketplace (Home Assistant 2026.11 and later)
+
+1. Go to **Settings → Marketplace**
+2. In the upper-right corner, select **Add from link**
+3. Enter `chrisbertsch/ha_aprs_is` and select **Add**
+4. Open **APRS-IS** and select **Install**
+
+Adding a repository from a link needs the Marketplace to be connected to GitHub; it asks you to connect if it isn't yet.
+
+### HACS (Home Assistant 2026.8 – 2026.10)
+
+1. In HACS, open the three-dot menu and select **Custom repositories**
+2. Add `https://github.com/chrisbertsch/ha_aprs_is` with category **Integration**
 3. Search for **APRS-IS** and install
 4. Restart Home Assistant
 
 ### Manual
 
 Copy the `custom_components/aprs_is` folder into your HA config's `custom_components/` directory and restart.
+<!-- ha-marketplace:exclude-end -->
 
 ## Initial Setup
 
