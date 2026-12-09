@@ -25,6 +25,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import (
     PressureConverter,
@@ -35,7 +36,6 @@ from serialx import open_serial_connection
 
 from .const import (
     APRS_SOFTWARE_NAME,
-    APRS_SOFTWARE_VERSION,
     APRS_TOCALL,
     CONF_BEACON_COMMENT,
     CONF_BEACON_INTERVAL,
@@ -729,9 +729,10 @@ class AprsIsCoordinator:
 
         # Send login line (filter included inline)
         filter_str = self._build_filter()
+        integration = await async_get_integration(self.hass, DOMAIN)
         login = (
             f"user {self.callsign} pass {passcode} "
-            f"vers {APRS_SOFTWARE_NAME} {APRS_SOFTWARE_VERSION}"
+            f"vers {APRS_SOFTWARE_NAME} {integration.version}"
         )
         if filter_str:
             login += f" {filter_str}"
