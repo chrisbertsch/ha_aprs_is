@@ -22,8 +22,6 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-        env:
-          REPOSITORY_REF: ${{ github.ref_name }}
 
   hassfest:
     name: Hassfest
