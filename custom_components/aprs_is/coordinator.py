@@ -31,7 +31,7 @@ from homeassistant.util.unit_conversion import (
     SpeedConverter,
     TemperatureConverter,
 )
-from serialx import open_serial_connection, redact_uri
+from serialx import open_serial_connection
 
 from .const import (
     APRS_SOFTWARE_NAME,
@@ -119,6 +119,21 @@ _READLINE_TIMEOUT = 130   # slightly longer than keepalive so we never block for
 _MSG_RETRY_DELAYS = (30, 60, 120, 240, 480, 960)  # seconds between retries; 6 attempts total
 
 # HA event → packet type mapping
+def redact_port_url(url: str) -> str:
+    """Return a serial port URL safe for logging.
+
+    Drops the query string and fragment (serialx URLs keep secrets such as keys
+    there) and any user:password. Local own helper rather than serialx's
+    redact_uri, which only exists in newer serialx releases than the one HA
+    2026.8 ships (1.8.2).
+    """
+    base = url.partition("#")[0].partition("?")[0]
+    scheme, sep, rest = base.partition("://")
+    if sep and "@" in (netloc := rest.partition("/")[0]):
+        base = f"{scheme}://{netloc.rpartition('@')[2]}{rest[len(netloc):]}"
+    return base
+
+
 def kiss_connection_type(options: Mapping[str, Any]) -> str:
     """Return how the KISS TNC is connected: none, tcp or serial.
 
@@ -822,7 +837,7 @@ class AprsIsCoordinator:
         if self.kiss_connection == KISS_CONNECTION_SERIAL:
             url = self.entry.options.get(CONF_KISS_SERIAL_PORT, "").strip()
             baudrate = int(self.entry.options.get(CONF_KISS_BAUDRATE, DEFAULT_KISS_BAUDRATE))
-            return f"serial port {redact_uri(url)} @ {baudrate} baud"
+            return f"serial port {redact_port_url(url)} @ {baudrate} baud"
         host = self.entry.options.get(CONF_KISS_HOST, "").strip()
         port = int(self.entry.options.get(CONF_KISS_PORT, DEFAULT_KISS_PORT))
         return f"{host}:{port}"

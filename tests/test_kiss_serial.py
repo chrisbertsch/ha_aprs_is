@@ -27,6 +27,7 @@ from custom_components.aprs_is.const import (
 from custom_components.aprs_is.coordinator import (
     AprsIsCoordinator,
     kiss_connection_type,
+    redact_port_url,
 )
 from custom_components.aprs_is.kiss import encode_ax25_ui, encode_kiss_frame
 
@@ -277,6 +278,20 @@ async def test_options_flow_serial_rejects_bad_baudrate(hass, no_io):
     assert entry.options[CONF_KISS_BAUDRATE] == 4800
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("/dev/serial/by-id/usb-TNC-if00", "/dev/serial/by-id/usb-TNC-if00"),
+        ("socket://192.168.1.10:4001", "socket://192.168.1.10:4001"),
+        ("esphome-hass://esphome/01ABC?port_name=TNC", "esphome-hass://esphome/01ABC"),
+        ("esphome://10.0.0.5:6053/?port_name=TNC&key=c2VjcmV0", "esphome://10.0.0.5:6053/"),
+        ("rfc2217://user:pw@host:4001/x#frag", "rfc2217://host:4001/x"),
+    ],
+)
+def test_redact_port_url(url, expected):
+    assert redact_port_url(url) == expected
+
+
 # ---------------------------------------------------------------------------
 # Unreachable / recovered logging
 # ---------------------------------------------------------------------------
@@ -296,7 +311,8 @@ async def test_unreachable_logged_once_then_recovery(hass: HomeAssistant, caplog
 
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1
-    assert "KISS TNC unreachable at serial port esphome-hass://esphome/01ABC" in warnings[0].getMessage()
+    assert "KISS TNC unreachable at serial port esphome-hass://esphome/01ABC @" in warnings[0].getMessage()
+    assert "port_name" not in warnings[0].getMessage()
     assert "@ 1200 baud: refused" in warnings[0].getMessage()
     assert any("still unreachable" in r.getMessage() and "TimeoutError" in r.getMessage()
                for r in caplog.records if r.levelname == "DEBUG")
