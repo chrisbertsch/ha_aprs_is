@@ -169,6 +169,10 @@ Automatically transmit an APRS weather report on a schedule using your Home Assi
 
 All sensor fields are optional. Unavailable or non-numeric entities are silently omitted from the packet.
 
+### Message authentication (TOTP)
+
+Enroll the callsigns allowed to send authenticated commands. Each one gets its own authenticator app secret. See [Message authentication (TOTP)](#message-authentication-totp) below.
+
 ## Actions (Services)
 
 All actions are available under the `aprs_is` domain. The optional `from_call` field overrides which callsign transmits the packet; if omitted, the login callsign is used.
@@ -339,7 +343,107 @@ Every received packet fires a Home Assistant event you can use in automations:
 | `aprs_is_bulletin_received` | Bulletins and announcements |
 | `aprs_is_packet_sent` | Outbound packets |
 
-Event data includes the full parsed packet from aprslib.
+Event data includes the full parsed packet from aprslib. Messages addressed to your login callsign also carry the [TOTP fields](#event-fields).
+
+## Message authentication (TOTP)
+
+Anyone can put any callsign in the "from" field of an APRS packet, so an automation can't trust `from` on its own. To authenticate a message, the sender adds the current 6-digit code from an authenticator app (Google Authenticator, Aegis, Authy, …) to the end of it:
+
+```
+porch light on 482913
+```
+
+The integration checks the code, marks it as used, and reports the result in the message event. Automations then check `totp_valid`.
+
+### Setup
+
+1. **Settings → Devices & services → APRS-IS → Configure → Message authentication (TOTP) → Add callsign.**
+2. Enter the sender's callsign. The SSID is ignored: `KE5YIM`, `KE5YIM-7` and `KE5YIM-9` all share one secret.
+3. Scan the QR code with the authenticator app (or type in the secret shown), then enter the code it displays to finish.
+
+Enroll one callsign per person. Each person has their own secret, replay protection and lockout. Messages must be sent **to your login callsign**, over APRS-IS or the KISS TNC. The secret is shown only once. To replace a lost one, remove the callsign and add it again.
+
+Secrets aren't stored with the integration's settings. They go in their own file, `.storage/aprs_is.<entry id>.totp`, which only the Home Assistant user can read (the same way Home Assistant stores its own login two-factor secrets). Home Assistant has no encrypted secret store, so protect your config directory and backups as usual.
+
+### How codes are checked
+
+- **5 minutes to send.** A code is accepted for 5 minutes after the app shows it, which leaves time to type it on a radio keypad. Home Assistant's clock must be correct (NTP).
+- **Each code works once, and only newer codes work after it.** Once a code is accepted, that code and every older code for the same callsign are rejected as `replayed`. Wait for the app to show a new code before sending the next command. This survives restarts.
+- **Radio retries are recognized.** A radio resends a message (same message number) until it gets an ACK. Every copy is ACKed, but only the first copy is checked; the rest are reported as `duplicate`. A mistyped code that the radio retries counts as one failure. The same message received over both APRS-IS and the KISS TNC is a `duplicate` too.
+- **Lockout.** After 5 wrong codes in 15 minutes, every message from that callsign is rejected as `locked_out` for 15 minutes. This survives restarts. To clear a lockout early, remove the callsign and add it again.
+- The code is checked before the event rate limit (APRS-IS options) is applied. If that limit drops the event, the code is still used up.
+
+### Event fields
+
+`aprs_is_message_received` (and `aprs_is_packet_received` for the same message) gets five extra top-level fields for messages to your login callsign:
+
+| Field | Meaning |
+|---|---|
+| `totp_valid` | `true` only for the first copy of a correctly authenticated message with a code not used before. This is the one field to check. |
+| `totp_status` | `valid`, `invalid` (wrong code), `replayed` (code already used, or older than one used), `duplicate` (radio retry, or copy over the other transport), `missing` (no code), `not_configured` (sender not enrolled), `locked_out` |
+| `command` | Message text with the code removed, e.g. `porch light on`. For senders who aren't enrolled, the full text. |
+| `base_callsign` | Sender without SSID, e.g. `KE5YIM` |
+| `duplicate` | `true` for a radio retry or a copy over the other transport |
+
+`parsed.message_text` is unchanged and still contains the code.
+
+Example:
+
+```json
+{
+  "entry_id": "01JX...",
+  "raw": "KE5YIM-7>APRS,WIDE1-1,qAR,NOCALL-10::KE5YIM   :porch light on 482913{42",
+  "from": "KE5YIM-7",
+  "type": "message",
+  "parsed": { "from": "KE5YIM-7", "addresse": "KE5YIM", "message_text": "porch light on 482913", "msgNo": "42", "...": "..." },
+  "totp_valid": true,
+  "totp_status": "valid",
+  "command": "porch light on",
+  "base_callsign": "KE5YIM",
+  "duplicate": false
+}
+```
+
+If the radio didn't get the ACK and sends the message again, that copy arrives with `"totp_valid": false`, `"totp_status": "duplicate"`, `"duplicate": true`.
+
+### Example automation
+
+Matching `totp_valid: true` in the trigger is all the validation and dedup an automation needs: retries, copies and replays all have `totp_valid: false`, so the actions run once per command.
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: aprs_is_message_received
+    event_data:
+      totp_valid: true          # authenticated, first copy only
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.event.data.command | lower == 'porch light on'
+         and trigger.event.data.base_callsign in ['KE5YIM', 'NOCALL'] }}
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.porch
+  - action: aprs_is.send_message
+    data:
+      to: "{{ trigger.event.data.from }}"
+      message: "porch light on"
+mode: queued
+```
+
+### Blueprint
+
+[![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fchrisbertsch%2Fha_aprs_is%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Faprs_is%2Faprs_totp_command.yaml)
+
+The **APRS authenticated command (TOTP)** blueprint ([`blueprints/automation/aprs_is/aprs_totp_command.yaml`](blueprints/automation/aprs_is/aprs_totp_command.yaml)) builds the automation above from a form. Create one automation per command. Its inputs are:
+
+- **Command**, e.g. `porch light on`. Case and extra spaces are ignored.
+- **Allowed callsigns**: base callsigns allowed to send it. Leave empty to allow every enrolled callsign.
+- **Actions** to run.
+- **Send reply**, with **Reply text** (default `OK: {{ command }}`): an optional confirmation message sent back to the sender.
+
+Your actions can use the variables `sender`, `base_callsign` and `command`.
 
 ## APRS-IS Filter
 

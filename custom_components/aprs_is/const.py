@@ -122,3 +122,23 @@ SERVICE_SEND_OBJECT = "send_object"
 SERVICE_DELETE_OBJECT = "delete_object"
 SERVICE_SEND_POSITION = "send_position"
 SERVICE_SEND_WX_FROM_ENTITIES = "send_wx_report_from_entities"
+
+# TOTP message authentication (RFC 6238). Secrets and replay/lockout state live
+# in a private Store (see totp.py), never in entry.options.
+TOTP_STORAGE_VERSION = 1
+TOTP_STEP = 30            # seconds per code (authenticator app default)
+TOTP_DIGITS = 6
+TOTP_PAST_STEPS = 10      # accept codes up to 5 min old: time to key one into a radio
+TOTP_FUTURE_STEPS = 1     # clock skew allowance
+TOTP_MAX_FAILURES = 5     # invalid codes within TOTP_FAILURE_WINDOW before lockout
+TOTP_FAILURE_WINDOW = 900
+TOTP_LOCKOUT_SECONDS = 900
+TOTP_ISSUER = "APRS-IS HA"
+
+TOTP_STATUS_VALID = "valid"
+TOTP_STATUS_INVALID = "invalid"
+TOTP_STATUS_REPLAYED = "replayed"
+TOTP_STATUS_DUPLICATE = "duplicate"
+TOTP_STATUS_MISSING = "missing"
+TOTP_STATUS_NOT_CONFIGURED = "not_configured"
+TOTP_STATUS_LOCKED_OUT = "locked_out"

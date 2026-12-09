@@ -43,7 +43,8 @@
           "station_beacon": "Station Beacon",
           "wx_beacon": "Weather Beacon",
           "stations": "Stations",
-          "weather_stations": "Weather Stations"
+          "weather_stations": "Weather Stations",
+          "totp": "Message authentication (TOTP)"
         }
       },
       "aprs_is": {
@@ -227,12 +228,54 @@
           "wx_staleness_max_age": "How old the staleness entity's last update (or any configured sensor) can be before the beacon is skipped.",
           "wx_beacon_transport": "Which transport to use for the beacon. Auto respects the TX primary setting. Both sends on APRS-IS and KISS TNC simultaneously."
         }
+      },
+      "totp": {
+        "title": "Message authentication (TOTP)",
+        "description": "Each enrolled callsign gets its own authenticator app code. Senders put the current 6-digit code at the end of a message to the login callsign (e.g. \"porch light on 123456\"). The message events report whether it was valid, for use in automations. Any SSID of an enrolled callsign uses its code.\n\nEnrolled: {users}",
+        "menu_options": {
+          "add_totp": "Add callsign",
+          "remove_totp": "Remove callsign"
+        }
+      },
+      "add_totp": {
+        "title": "Add TOTP callsign",
+        "description": "A new secret is generated for this callsign. The SSID is ignored: every SSID of the callsign shares one secret.",
+        "data": {
+          "callsign": "Callsign"
+        },
+        "data_description": {
+          "callsign": "The sender's callsign (e.g. KE5YIM). Each person should have their own."
+        }
+      },
+      "totp_confirm": {
+        "title": "Set up authenticator for {callsign}",
+        "description": "Scan the QR code with an authenticator app (Google Authenticator, Aegis, Authy, …), or enter this secret manually: `{secret}`\n\nThe secret is shown only once. Enter the current 6-digit code from the app to finish. To replace a lost secret, remove the callsign and add it again.",
+        "data": {
+          "qr_code": "QR code",
+          "code": "Code"
+        },
+        "data_description": {
+          "code": "The 6-digit code the app currently shows."
+        }
+      },
+      "remove_totp": {
+        "title": "Remove TOTP callsign",
+        "data": {
+          "callsign": "Callsign"
+        },
+        "data_description": {
+          "callsign": "Messages from this callsign will no longer be authenticated. Its secret is deleted."
+        }
       }
     },
     "error": {
       "invalid_callsign": "Invalid callsign format. Use your callsign with optional SSID (e.g. KE5YIM or KE5YIM-9).",
       "already_configured": "This callsign is already configured.",
-      "invalid_baudrate": "Enter a whole number greater than zero (e.g. 9600)."
+      "invalid_baudrate": "Enter a whole number greater than zero (e.g. 9600).",
+      "invalid_code": "The code didn't match. Check that the app and Home Assistant clocks are correct and try again."
+    },
+    "abort": {
+      "not_loaded": "The integration must be loaded to manage TOTP callsigns."
     }
   },
   "selector": {

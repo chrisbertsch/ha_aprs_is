@@ -247,7 +247,7 @@ async def test_options_flow_menu_and_save(hass, mock_network):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == [
-        "aprs_is", "kiss_tnc", "station_beacon", "wx_beacon", "stations", "weather_stations",
+        "aprs_is", "kiss_tnc", "station_beacon", "wx_beacon", "stations", "weather_stations", "totp",
     ]
 
     result = await hass.config_entries.options.async_configure(
