@@ -102,12 +102,17 @@ from .const import (
     PACKET_TYPE_STATUS,
     PACKET_TYPE_WEATHER,
     RECEIVE_ONLY_PASSCODE,
+    TOTP_STATUS_DUPLICATE,
+    TOTP_STATUS_MISSING,
+    TOTP_STATUS_NOT_CONFIGURED,
+    TOTP_STATUS_VALID,
     TRANSPORT_AUTO,
     TRANSPORT_BOTH,
     TX_PRIMARY_APRS_IS,
     TX_PRIMARY_KISS,
 )
 from .kiss import encode_ax25_ui, encode_kiss_frame, parse_ax25_frame
+from .totp import TotpStore, base_callsign, split_code
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -213,6 +218,9 @@ class AprsIsCoordinator:
 
         # Pending outbound messages awaiting ACK  {(sender_upper, msgid): retry_task}
         self._pending_messages: dict[tuple[str, str], asyncio.Task] = {}
+
+        # TOTP message authentication; loaded by async_setup_entry
+        self.totp = TotpStore(hass, entry.entry_id)
 
         # Entity update callbacks registered by platform entities
         self._callbacks: list[Callable[[dict], None]] = []
@@ -1024,8 +1032,9 @@ class AprsIsCoordinator:
         """Shared dispatch — called from both _handle_line and _handle_kiss_line."""
         ptype: str = packet["_type"]
 
+        auth: dict[str, Any] | None = None
         if ptype == PACKET_TYPE_MESSAGE:
-            await self._handle_incoming_message(packet)
+            auth = await self._handle_incoming_message(packet)
 
         self._notify_callbacks(packet)
 
@@ -1037,18 +1046,25 @@ class AprsIsCoordinator:
                 "type": ptype,
                 "parsed": dict(packet),
             }
+            if auth is not None:
+                event_data.update(auth)
             self.hass.bus.async_fire(EVENT_PACKET_RECEIVED, event_data)
             if typed_event := _TYPED_EVENTS.get(ptype):
                 self.hass.bus.async_fire(typed_event, event_data)
 
-    async def _handle_incoming_message(self, packet: dict) -> None:
+    async def _handle_incoming_message(self, packet: dict) -> dict[str, Any] | None:
+        """Handle a message addressed to us: ACK, dedup, authenticate, notify.
+
+        Returns the TOTP fields added to the message events, or None for packets
+        that aren't messages to the login callsign (or are ACK/REJ responses).
+        """
         to_call = packet.get("addresse", "").strip().upper()
         from_call = packet.get("from", "").upper()
         msgid = str(packet.get("msgNo", ""))
         text = packet.get("message_text", "")
 
         if to_call != self.callsign.upper():
-            return
+            return None
 
         # ACK/REJ — aprslib sets response="ack"|"rej" and puts the referenced
         # message number in msgNo. Fall back to text parsing for implementations
@@ -1057,26 +1073,73 @@ class AprsIsCoordinator:
         if response == "ack" or text.lower().startswith("ack"):
             ack_id = msgid if response == "ack" else text[3:].strip()
             self._acknowledge_message(to_call, ack_id)
-            return
+            return None
         if response == "rej" or text.lower().startswith("rej"):
-            return
+            return None
 
+        # Dedup and authenticate before the first await, so a copy arriving at the
+        # same moment over the other transport sees this one as already handled.
         is_dup = bool(msgid) and self._is_duplicate_message(to_call, from_call, msgid)
+        auth = self._authenticate_message(from_call, text, is_dup)
 
+        # ACK every copy: a radio retries because it missed our earlier ACK.
         if msgid:
             await self._send_ack(to_call, from_call, msgid)
 
         if is_dup:
-            return
+            return auth
 
+        body = auth["command"]
+        if auth["totp_status"] != TOTP_STATUS_NOT_CONFIGURED:
+            verdict = "verified" if auth["totp_valid"] else auth["totp_status"]
+            body = f"{body}\n\n**TOTP:** {verdict}"
         persistent_notification.async_create(
             self.hass,
-            message=f"**From:** {from_call}\n**To:** {to_call}\n\n{text}",
+            message=f"**From:** {from_call}\n**To:** {to_call}\n\n{body}",
             title=f"APRS Message — {from_call}",
             notification_id=(
                 f"{DOMAIN}_{to_call}_{from_call}_{msgid or int(time.time())}"
             ),
         )
+        return auth
+
+    def _authenticate_message(self, from_call: str, text: str, is_dup: bool) -> dict[str, Any]:
+        """TOTP fields for an incoming message (see README, Message authentication).
+
+        Synchronous on purpose: checking a code and marking it used must not be
+        interleaved with another packet.
+        """
+        base = base_callsign(from_call)
+        enrolled = self.totp.has(base)
+        command, code = split_code(text)
+        if not enrolled or code is None:
+            command = text.strip()
+
+        if is_dup:
+            # A radio retry or the copy from the other transport: never re-check it,
+            # so a retried typo doesn't count toward lockout and a good code's retry
+            # isn't reported as a replay.
+            status = TOTP_STATUS_DUPLICATE
+        elif not enrolled:
+            status = TOTP_STATUS_NOT_CONFIGURED
+        elif code is None:
+            status = TOTP_STATUS_MISSING
+        else:
+            status = self.totp.verify(base, code)
+
+        if enrolled and status != TOTP_STATUS_DUPLICATE:
+            _LOGGER.debug("APRS TOTP %s from %s", status, from_call)
+
+        return {
+            "totp_valid": status == TOTP_STATUS_VALID,
+            "totp_status": status,
+            "command": command,
+            # Lowercase, single-spaced: lets automations match in event_data
+            # without a template.
+            "command_normalized": " ".join(command.lower().split()),
+            "base_callsign": base,
+            "duplicate": is_dup,
+        }
 
     async def _send_ack(self, from_ssid: str, to_call: str, msgid: str) -> None:
         """Send APRS message ACK via best available transport. Does not count toward tx stats."""

@@ -19,11 +19,14 @@ custom_components/aprs_is/
   geo_location.py      # Geo location (map pin) entities
   weather.py           # WeatherEntity entities
   symbols.py           # APRS symbol table lookup (aprs_symbol_name helper)
+  totp.py              # TOTP (RFC 6238, stdlib only) + TotpStore (private Store)
   const.py             # All constants (no logic)
   manifest.json        # HA manifest (aprslib>=0.7.2)
   services.yaml        # Action UI descriptors
   strings.json         # UI strings (source of truth)
   translations/en.json # English translation (mirrors strings.json exactly)
+blueprints/automation/aprs_is/
+  aprs_totp_command.yaml  # Blueprint: run actions for a TOTP-authenticated command
 .github/workflows/
   validate.yml         # Runs on push/PR: HACS validation, hassfest, ruff
   release.yml          # workflow_dispatch: bumps manifest version, tags, creates GH release
@@ -41,7 +44,7 @@ The callsign used to log in to APRS-IS (e.g. `KE5YIM` or `KE5YIM-1`). SSID is op
 `entry.data` holds only the two true credentials: `callsign` and `passcode`. Everything else — including `host` and `port` — lives in `entry.options` and is changed via the options flow. This is intentional: host/port are connection behaviour, not identity. The coordinator reads host/port from `entry.options` with defaults (`rotate.aprs.net:14580`). `aprs_is_configured` checks `entry.options.get(CONF_HOST)`.
 
 ### Options flow menu order
-`aprs_is` → `kiss_tnc` (→ `kiss_tnc_tcp` or `kiss_tnc_serial`) → `station_beacon` → `wx_beacon` → `stations` → `weather_stations`. This groups by function: connections first, then outbound beacons, then inbound station tracking.
+`aprs_is` → `kiss_tnc` (→ `kiss_tnc_tcp` or `kiss_tnc_serial`) → `station_beacon` → `wx_beacon` → `stations` → `weather_stations` → `totp` (→ `add_totp` → `totp_confirm`, or `remove_totp`). This groups by function: connections first, then outbound beacons, then inbound station tracking, then message authentication.
 
 ### Stations (`CONF_STATIONS`)
 A single unified list replaces the old monitored/tracked split. Each entry has `callsign` and `position_type` (`none` / `device_tracker` / `geo_location`). Any callsign can be added — there is no base-callsign restriction.
@@ -129,6 +132,17 @@ All tracked callsigns and weather stations are sub-devices under the connection 
 ### Config entry updates and reloads
 `_async_options_updated` is the single update listener for both the options flow and the reconfigure flow. It always removes devices for callsigns no longer configured. If `entry.data` differs from `coordinator.started_with_data` (credentials changed via reconfigure), it calls `async_schedule_reload` for a clean restart; otherwise it does the lightweight platform reload + `async_reconnect()`. The reconfigure flow therefore uses `async_update_and_abort`, not `async_update_reload_and_abort` — HA warns when an entry with an update listener is also reloaded by the flow.
 
+### TOTP message authentication (`totp.py`)
+Senders add a 6-digit TOTP code as the last word of a message to the login callsign (`porch light on 482913`). There is one secret per **base** callsign (any SSID), and any number of callsigns can be enrolled.
+
+- **Storage:** secrets, the last accepted time step, recent failures and `locked_until` live in `TotpStore`. It wraps `Store(..., f"aprs_is.{entry_id}.totp", private=True, atomic_writes=True)`, so the file is mode 0600, like HA's own login TOTP. They are **never** in `entry.options`. The options-flow TOTP steps write through `entry.runtime_data.totp` and finish with the options unchanged, so the update listener doesn't fire. `async_setup_entry` loads the store (separately from `async_start`, which tests mock). `async_unload_entry` flushes it and `async_remove_entry` deletes it.
+- **Check order:** `_handle_incoming_message` dedups by `(from, msgid)` **before** validating, and before any await. `_authenticate_message` then returns `duplicate`, `not_configured`, `missing`, or `TotpStore.verify()`'s `locked_out`, `invalid`, `replayed` or `valid`. Every copy is still ACKed. Duplicates are never re-checked, so a retried typo counts as one failure and a good code's retry isn't reported as a replay.
+- **Window and lockout:** a code is accepted from 10 steps in the past (5 minutes, time to key it on a radio) to 1 step in the future. Replay is strictly-newer: a step `<= last_step` is `replayed`. 5 invalid codes in 15 minutes lock the callsign out for 15 minutes. All constants are `TOTP_*` in `const.py`. `verify()` is synchronous so check-and-mark can't interleave between transports.
+- **Event fields:** `_process_packet` merges `totp_valid`, `totp_status`, `command` (text without the code), `command_normalized` (lowercase, single-spaced, for matching in trigger `event_data` without a template), `base_callsign` and `duplicate` into the message events. Only messages to the login callsign get them, not ACK/REJ. `parsed` is unchanged.
+- **Setup UI:** the options flow shows the `otpauth://` URI with HA's `QrCodeSelector` (as in core's `otp` integration). It saves only after a correct code is entered.
+- **Blueprint:** `blueprints/automation/aprs_is/aprs_totp_command.yaml` triggers on `event_data: {totp_valid: true}`. It lives outside `custom_components` because HA only auto-installs blueprints for core integrations. The README links to it with a My-link import badge (pointing at `main`).
+- **Examples:** in docs, tests and blueprints, use only `KE5YIM` or `NOCALL` as callsigns, and harmless actions (lights).
+
 ### Message deduplication
 APRS-IS can deliver the same message multiple times. The coordinator keeps a rolling 2-hour dedup window by `(from_call, msgid)` to suppress duplicate persistent notifications.
 
@@ -176,6 +190,7 @@ Do **not** install the old `pytest-homeassistant-custom-component` alongside it 
 - `coordinator.py` packet formatters — `_build_wx_packet`, `_build_object_packet` (`tests/test_packet_formatters.py`)
 - Upgrade safety (`tests/test_upgrade.py`): a KISS-over-TCP entry saved by a pre-serial release (no `kiss_connection` option) is set up with the real coordinator against a fake TNC on a local TCP port. It connects, receives, transmits, keeps its "TCP KISS" device, and stays the same after being re-saved in the options flow. An entry without a KISS host stays disabled
 - KISS over serial (`tests/test_kiss_serial.py`): connection-type resolution including legacy entries, `kiss_configured`, a real serialx round-trip (RX and TX) through a `socket://` URL against a local TCP server, the KISS options sub-steps (TCP / serial / none), and the KISS device model label
+- TOTP (`tests/test_totp.py`): RFC 6238 vectors, the window edges, `split_code`. Coordinator handling covers valid, replayed, older-after-newer, SSIDs, not configured, missing, invalid, lockout and its expiry, independent users, radio-retry duplicates (ACKed, not counted as failures), and the fields on both events. Also covered: persistence across a new coordinator, the private store, the options-flow enroll (QR data, wrong/right code, options unchanged, no reload) plus duplicate, remove and the not-loaded abort, and the blueprint end to end (runs once, ignores duplicate/replayed/other commands, allowed-callsigns filter)
 - `coordinator.py` HA-coupled logic — `_build_filter`, `_tx_order`, `_send`, `_handle_kiss_line`, `is_my_callsign`, `_is_duplicate_message`, `_check_rate_limit`, `_next_msg_id` (`tests/test_coordinator.py`)
 - APRS-IS login line (`tests/test_login.py`): the real coordinator logs in to a fake APRS-IS server on a local TCP port and reports the version from `manifest.json` (read at connect time via `async_get_integration`, so the release workflow's manifest bump is the only version to update)
 - End-to-end setup (`tests/test_setup.py`) — entry setup/unload with TCP mocked out, entity creation, device hierarchy (`via_device_id`), packets → entity state, options change (light path), reconfigure (full reload, connection device replaced), options/user flow entry points. An autouse fixture fails any test during which HA logs a "Detected that custom integration 'aprs_is' …" deprecation report, so new HA deprecations surface in CI.

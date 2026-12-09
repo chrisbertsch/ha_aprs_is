@@ -1,0 +1,97 @@
+blueprint:
+  name: APRS authenticated command (TOTP)
+  description: >-
+    Run actions when an enrolled callsign sends a TOTP-authenticated APRS
+    message to your login callsign, such as "porch light on 123456" (the
+    command followed by the current 6-digit code from the sender's
+    authenticator app).
+
+
+    Only a fresh, valid code triggers it. Radio retries, the copy that arrives
+    over the second transport, replayed codes, wrong codes and messages without
+    a code are all ignored, so the actions run once per command.
+
+
+    Needs the APRS-IS integration with the sender enrolled under
+    Settings → Devices & services → APRS-IS → Configure → Message
+    authentication (TOTP).
+
+
+    The actions can use the variables `sender` (e.g. KE5YIM-7),
+    `base_callsign` (e.g. KE5YIM) and `command`.
+  domain: automation
+  source_url: https://github.com/chrisbertsch/ha_aprs_is/blob/main/blueprints/automation/aprs_is/aprs_totp_command.yaml
+  homeassistant:
+    min_version: "2026.8.0"
+  input:
+    command:
+      name: Command
+      description: >-
+        The message text before the code, e.g. "porch light on". Case and
+        extra spaces are ignored.
+      selector:
+        text: {}
+    allowed_callsigns:
+      name: Allowed callsigns
+      description: >-
+        Base callsigns (without SSID) allowed to send this command. Leave empty
+        to allow every enrolled callsign.
+      default: []
+      selector:
+        text:
+          multiple: true
+    command_actions:
+      name: Actions
+      description: What to do when the command is received.
+      selector:
+        action: {}
+    send_reply:
+      name: Send reply
+      description: Send an APRS message back to the sender after the actions run.
+      default: true
+      selector:
+        boolean: {}
+    reply_text:
+      name: Reply text
+      description: The reply message (max 67 characters). Templates are allowed.
+      default: "OK: {{ command }}"
+      selector:
+        text: {}
+
+mode: queued
+max_exceeded: silent
+
+variables:
+  wanted_command: !input command
+  allowed_callsigns: !input allowed_callsigns
+  send_reply: !input send_reply
+  sender: "{{ trigger.event.data.from }}"
+  base_callsign: "{{ trigger.event.data.base_callsign }}"
+  command: "{{ trigger.event.data.command }}"
+  command_normalized: "{{ trigger.event.data.command_normalized }}"
+
+triggers:
+  # totp_valid is true only for the first copy of a correctly authenticated,
+  # never-used code, so this already filters out retries and replays.
+  - trigger: event
+    event_type: aprs_is_message_received
+    event_data:
+      totp_valid: true
+
+conditions:
+  - condition: template
+    value_template: >-
+      {% set allowed = allowed_callsigns | map('trim') | map('upper') | list %}
+      {{ command_normalized == (wanted_command | lower).split() | join(' ')
+         and (allowed | length == 0 or base_callsign | upper in allowed) }}
+
+actions:
+  - sequence: !input command_actions
+  - if:
+      - condition: template
+        value_template: "{{ send_reply }}"
+    then:
+      - action: aprs_is.send_message
+        data:
+          to: "{{ sender }}"
+          message: !input reply_text

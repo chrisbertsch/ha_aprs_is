@@ -40,6 +40,7 @@ from .const import (
     TX_PRIMARY_KISS,
 )
 from .coordinator import AprsIsCoordinator, _wx_data_from_entity_options
+from .totp import TotpStore
 
 type AprsIsConfigEntry = ConfigEntry[AprsIsCoordinator]
 
@@ -174,6 +175,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AprsIsConfigEntry) -> bo
     coordinator = AprsIsCoordinator(hass, entry)
     entry.runtime_data = coordinator
     _async_register_connection_device(hass, entry, coordinator)
+    await coordinator.totp.async_load()
     await coordinator.async_start()
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -203,7 +205,13 @@ def _async_register_connection_device(
 
 async def async_unload_entry(hass: HomeAssistant, entry: AprsIsConfigEntry) -> bool:
     await entry.runtime_data.async_stop()
+    await entry.runtime_data.totp.async_flush()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: AprsIsConfigEntry) -> None:
+    """Delete the entry's TOTP secrets and replay state."""
+    await TotpStore(hass, entry.entry_id).async_remove_store()
 
 
 async def _async_options_updated(
