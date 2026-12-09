@@ -59,7 +59,12 @@ jobs:
           python-version: "3.14"
 
       - name: Install test dependencies
-        run: pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2
+        # serialx, aiousbwatcher, aiohasupervisor: requirements of HA's usb
+        # integration (and hassio, which it imports), which aprs_is depends on.
+        # Keep them at the versions the HA release pins.
+        run: >-
+          pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2
+          serialx==1.15.1 aiousbwatcher==1.1.2 aiohasupervisor==0.11.0
 
       - name: Run tests
         run: python -m pytest tests/ -v

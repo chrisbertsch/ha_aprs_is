@@ -4,7 +4,7 @@ Context for AI-assisted development on this project.
 
 ## What this project is
 
-A custom integration (`custom_components/aprs_is`), distributed through the Home Assistant Marketplace (HACS on HA older than 2026.11), that connects Home Assistant to the APRS-IS network. It maintains a persistent TCP connection to APRS-IS and an optional concurrent TCP KISS TNC connection (e.g. Direwolf), parses incoming APRS packets via `aprslib`, and exposes HA entities for positions, weather, and messages.
+A custom integration (`custom_components/aprs_is`), distributed through the Home Assistant Marketplace (HACS on HA older than 2026.11), that connects Home Assistant to the APRS-IS network. It maintains a persistent TCP connection to APRS-IS and an optional concurrent KISS TNC connection, over TCP (e.g. Direwolf) or a serial port (local RS-232/USB, ESPHome serial proxy, or a serial device server), parses incoming APRS packets via `aprslib`, and exposes HA entities for positions, weather, and messages.
 
 ## Repository layout
 
@@ -41,7 +41,7 @@ The callsign used to log in to APRS-IS (e.g. `KE5YIM` or `KE5YIM-1`). SSID is op
 `entry.data` holds only the two true credentials: `callsign` and `passcode`. Everything else — including `host` and `port` — lives in `entry.options` and is changed via the options flow. This is intentional: host/port are connection behaviour, not identity. The coordinator reads host/port from `entry.options` with defaults (`rotate.aprs.net:14580`). `aprs_is_configured` checks `entry.options.get(CONF_HOST)`.
 
 ### Options flow menu order
-`aprs_is` → `kiss_tnc` → `station_beacon` → `wx_beacon` → `stations` → `weather_stations`. This groups by function: connections first, then outbound beacons, then inbound station tracking.
+`aprs_is` → `kiss_tnc` (→ `kiss_tnc_tcp` or `kiss_tnc_serial`) → `station_beacon` → `wx_beacon` → `stations` → `weather_stations`. This groups by function: connections first, then outbound beacons, then inbound station tracking.
 
 ### Stations (`CONF_STATIONS`)
 A single unified list replaces the old monitored/tracked split. Each entry has `callsign` and `position_type` (`none` / `device_tracker` / `geo_location`). Any callsign can be added — there is no base-callsign restriction.
@@ -63,9 +63,17 @@ ACK receipt and retry are **transport-agnostic**: an ACK arriving via either APR
 ### KISS TNC transport (`kiss.py`)
 Pure-Python KISS framing and AX.25 UI encode/decode with no third-party dependencies. Used by the coordinator for both inbound frame parsing and outbound packet encoding.
 
-Inbound: raw TCP bytes → KISS frame assembly (FEND delimiters) → unescape → `parse_ax25_frame()` → reconstruct APRS-IS format string → `_handle_kiss_line()` → local filter (FROM configured stations OR messages TO login callsign) → `_process_packet()`.
+**Connection type** (`CONF_KISS_CONNECTION`: `none` / `tcp` / `serial`). Use `coordinator.kiss_connection_type(options)` to read it, never the raw option: entries created before serial support have no `CONF_KISS_CONNECTION`, and for them a non-empty `kiss_host` means `tcp`. `coordinator._kiss_open()` is the only place that differs by type. TCP uses `asyncio.open_connection`. Serial uses `serialx.open_serial_connection(url=..., baudrate=...)`, which returns the same stream reader/writer, so everything after opening is shared.
 
-Outbound: APRS-IS format string → extract source + info → `encode_ax25_ui(source, "APRS", rf_path_digipeaters, info)` → `encode_kiss_frame()` → write to TCP socket.
+**Serial ports go through serialx**, HA's serial library. One URL field covers every kind of port: a local path (`/dev/serial/by-id/...`), an ESPHome serial proxy (`esphome-hass://esphome/<entry_id>?...`, handled by HA's `esphome` integration), and serial device servers (`socket://host:port`, `rfc2217://host:port`). The options flow uses `selector.SerialPortSelector()`, which lists local ports and serial proxy ports and has a manual URL entry. These need HA 2026.5+, below the 2026.8 minimum. The manifest lists `"dependencies": ["usb"]`. That guarantees serialx is installed and registers the `esphome-hass://` stub, which fails with `ConfigEntryNotReady` until ESPHome loads (the KISS loop simply retries). serialx is not in `requirements`, because HA itself requires it.
+
+**Unreachable TNC logging** follows HA's log-once rule. `_log_kiss_unreachable()` logs one WARNING when the TNC can't be reached (a failed open, or the TNC closing the connection, which raises `ConnectionError`). Later retries log at DEBUG. One INFO "reachable again" is logged on reconnect. The address in these messages comes from `kiss_target`, with serial URLs redacted.
+
+**The serial port option key is `serial_port`** (`CONF_KISS_SERIAL_PORT`), not `kiss_serial_port`. HA's serial port list (`homeassistant/components/usb/consumers.py`) uses this key to show which integration is using a port. The options flow drops the key when the connection type is not `serial`, so a stale value doesn't keep claiming the port.
+
+Inbound: raw TCP/serial bytes → KISS frame assembly (FEND delimiters) → unescape → `parse_ax25_frame()` → reconstruct APRS-IS format string → `_handle_kiss_line()` → local filter (FROM configured stations OR messages TO login callsign) → `_process_packet()`.
+
+Outbound: APRS-IS format string → extract source + info → `encode_ax25_ui(source, "APRS", rf_path_digipeaters, info)` → `encode_kiss_frame()` → write to the TCP socket or serial port.
 
 ### TOCALL
 All outbound packets use `APRS_TOCALL = "APZHA"` as the AX.25 destination field (the TOCALL). `APZ` is the experimental/unregistered prefix per the APRS spec; `HA` identifies Home Assistant. The intent is to register a permanent TOCALL via aprs.org/aprs11/tocalls.txt before a stable release. To change it later, update only `APRS_TOCALL` in `const.py` — all packet formatters and the KISS TNC encoder reference it.
@@ -148,8 +156,12 @@ python -m pytest tests/ -v
 
 Install test deps if needed:
 ```
-pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2
+pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2 serialx==1.15.1 aiousbwatcher==1.1.2 aiohasupervisor==0.11.0
 ```
+
+`serialx`, `aiousbwatcher` and `aiohasupervisor` are requirements of HA's `usb` integration (and of `hassio`, which `usb` imports). `aprs_is` depends on `usb`, and `pytest-homeassistant` does not install integration requirements. When bumping `pytest-homeassistant`, take their versions from `homeassistant/components/usb/manifest.json` and `hassio/manifest.json` in that HA release.
+
+**Fixture name gotcha**: `pytest-homeassistant` has an autouse fixture called `mock_network`, and `test_setup.py` defines its own `mock_network`, which overrides it. Do not import that fixture into another test module: it would replace HA's autouse fixture there and silently stub out the coordinator in every test in that module. `test_kiss_serial.py` uses its own `no_io` fixture for this reason.
 
 **How the test environment works**: `pytest-homeassistant` is Home Assistant's official test package (published from `home-assistant/core`, versioned in lockstep with HA). Each release pins the exact `homeassistant`, `pytest` and `pytest-asyncio` versions, so it is the only test pin to bump — set it to the HA release you want to test against. It provides a `hass` fixture that runs a full in-memory HA instance per test, with custom integrations enabled by default (no `enable_custom_integrations` fixture needed). Use `MockConfigEntry` from `pytest_homeassistant.common` to create config entries. All imports work against the real packages — no stubs needed.
 
@@ -162,6 +174,7 @@ Do **not** install the old `pytest-homeassistant-custom-component` alongside it 
 - `symbols.py` — all table lookups and overlay branches (`tests/test_symbols.py`)
 - `coordinator.py` pure functions — `_lat_to_aprs`, `_lon_to_aprs`, `_classify_packet` (`tests/test_coordinator_utils.py`)
 - `coordinator.py` packet formatters — `_build_wx_packet`, `_build_object_packet` (`tests/test_packet_formatters.py`)
+- KISS over serial (`tests/test_kiss_serial.py`): connection-type resolution including legacy entries, `kiss_configured`, a real serialx round-trip (RX and TX) through a `socket://` URL against a local TCP server, the KISS options sub-steps (TCP / serial / none), and the KISS device model label
 - `coordinator.py` HA-coupled logic — `_build_filter`, `_tx_order`, `_send`, `_handle_kiss_line`, `is_my_callsign`, `_is_duplicate_message`, `_check_rate_limit`, `_next_msg_id` (`tests/test_coordinator.py`)
 - End-to-end setup (`tests/test_setup.py`) — entry setup/unload with TCP mocked out, entity creation, device hierarchy (`via_device_id`), packets → entity state, options change (light path), reconfigure (full reload, connection device replaced), options/user flow entry points. An autouse fixture fails any test during which HA logs a "Detected that custom integration 'aprs_is' …" deprecation report, so new HA deprecations surface in CI.
 
@@ -171,6 +184,20 @@ Do **not** install the old `pytest-homeassistant-custom-component` alongside it 
 - Service handler bodies (routing to the loaded coordinator and the not-loaded error are covered in `test_setup.py`; per-action argument handling is not)
 
 CI runs the full test suite on every push and PR (`.github/workflows/validate.yml`, `test` job).
+
+## Running hassfest locally
+
+Docker isn't usable here, so run hassfest from a shallow HA core checkout instead. The hassfest action's Dockerfile does the same thing.
+
+```
+git clone --depth 1 --branch 2026.12.1 https://github.com/home-assistant/core.git <core>
+cd <core>
+pip install pipdeptree tqdm ruff -c homeassistant/package_constraints.txt -r requirements.txt   # versions: requirements_test*.txt
+pip install --no-deps --config-settings editable_mode=compat -e packages/hassfest
+python -m script.hassfest --action validate --integration-path <repo>/custom_components/aprs_is
+```
+
+Use a venv separate from `.venv`. An unknown manifest `connectivity` value is only a **WARNING** in hassfest; `hacs/action` treats it as an error. So check the output for warnings, not just `Invalid integrations: 0`. `hacs/action` can't run locally in a useful way: it validates the repository as it is on GitHub (API + pushed ref), so it runs in CI on PRs.
 
 ## Strings / translations
 
@@ -194,5 +221,5 @@ Use the `release` workflow (`workflow_dispatch`) in GitHub Actions. It takes a s
 Since HA 2026.11 standalone HACS is replaced by the built-in **Marketplace** (Settings → Marketplace); HACS installs migrate automatically. Same catalog (`hacs/default`), same `hacs.json`, same CI checks (`hacs/action` with `category: integration` + hassfest, both run on push, PR and nightly). This repo is **not** in the `hacs/default` catalog: users add it with **Add from link** (needs a GitHub connection) or the README's `hacs_repository` My-link badge, which opens HACS before 2026.11 and the Marketplace after.
 
 - **README**: GitHub-only parts (badge, install steps) sit between `<!-- ha-marketplace:exclude-start -->` and `<!-- ha-marketplace:exclude-end -->`; the Marketplace (2026.12+) omits them when it shows the README.
-- **manifest `categories`** (1–3, used for Marketplace filtering): `presence_location.trackers` (same as HA core's `aprs`), `messaging_notifications`, `sensors`. `weather_alerts` is deliberately **not** used — it means forecasts/air quality/public warnings, not station observations. **`connectivity`**: `cloud` (APRS-IS) + `network` (KISS TNC over TCP). Valid values: `homeassistant/generated/integration_categories.json` and `integration_connectivity.json`; `hacs/action` fails on unknown ones.
+- **manifest `categories`** (1–3, used for Marketplace filtering): `presence_location.trackers` (same as HA core's `aprs`), `messaging_notifications`, `sensors`. `weather_alerts` is deliberately **not** used — it means forecasts/air quality/public warnings, not station observations. **`connectivity`**: `cloud` (APRS-IS) + `network` (KISS TNC over TCP) + `serial` (KISS TNC over a serial port or ESPHome serial proxy). Valid values: `homeassistant/generated/integration_categories.json` and `integration_connectivity.json`; `hacs/action` fails on unknown ones.
 - **Brand**: `custom_components/aprs_is/brand/icon.png` (required).

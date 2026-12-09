@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_BEACON_INTERVAL,
     DEFAULT_WX_BEACON_INTERVAL,
     DOMAIN,
+    KISS_CONNECTION_SERIAL,
     PACKET_TYPE_POSITION,
     PACKET_TYPE_WEATHER,
 )
@@ -160,7 +161,7 @@ def _kiss_tnc_device(coordinator: AprsIsCoordinator) -> DeviceInfo:
         identifiers={(DOMAIN, f"{coordinator.entry.entry_id}_kiss_tnc")},
         name=f"{coordinator.callsign} KISS TNC",
         manufacturer="KISS TNC",
-        model="TCP KISS",
+        model="Serial KISS" if coordinator.kiss_connection == KISS_CONNECTION_SERIAL else "TCP KISS",
         via_device_id=coordinator.connection_device_id,
     )
 

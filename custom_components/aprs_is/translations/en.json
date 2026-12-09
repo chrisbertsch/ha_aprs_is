@@ -62,18 +62,39 @@
       },
       "kiss_tnc": {
         "title": "KISS TNC",
-        "description": "Optional local KISS TNC via TCP (e.g. Direwolf). Leave host empty to disable.",
+        "description": "Optional local KISS TNC for sending and receiving over RF. Connect over TCP (e.g. Direwolf) or a serial port (RS-232, USB, or an ESPHome serial proxy).",
         "data": {
-          "kiss_host": "Host",
-          "kiss_port": "Port",
+          "kiss_connection": "Connection",
           "kiss_rf_path": "RF digipeater path",
           "tx_primary": "Primary transmit transport"
         },
         "data_description": {
-          "kiss_host": "Hostname or IP of the KISS TNC (e.g. localhost). Leave empty to disable.",
-          "kiss_port": "TCP port (Direwolf default: 8001).",
+          "kiss_connection": "How the TNC is connected. Choose None to disable it.",
           "kiss_rf_path": "AX.25 digipeater path for outbound RF packets (e.g. WIDE1-1,WIDE2-1).",
           "tx_primary": "Which transport to use first for outbound packets. The other is used as fallback if the primary is unavailable."
+        }
+      },
+      "kiss_tnc_tcp": {
+        "title": "KISS TNC over TCP",
+        "data": {
+          "kiss_host": "Host",
+          "kiss_port": "Port"
+        },
+        "data_description": {
+          "kiss_host": "Hostname or IP of the KISS TNC (e.g. localhost).",
+          "kiss_port": "TCP port (Direwolf default: 8001)."
+        }
+      },
+      "kiss_tnc_serial": {
+        "title": "KISS TNC over serial",
+        "description": "The TNC must be in KISS mode. Ports shared by an ESPHome serial proxy are listed under Serial proxies while the ESPHome device is online.",
+        "data": {
+          "serial_port": "Serial port",
+          "kiss_baudrate": "Baud rate"
+        },
+        "data_description": {
+          "serial_port": "A local port, an ESPHome serial proxy port, or a URL such as socket://192.168.1.10:4001 for a serial device server.",
+          "kiss_baudrate": "Must match the TNC's serial speed (commonly 9600). Ignored for socket:// URLs; set it on the device server instead."
         }
       },
       "station_beacon": {
@@ -210,7 +231,8 @@
     },
     "error": {
       "invalid_callsign": "Invalid callsign format. Use your callsign with optional SSID (e.g. KE5YIM or KE5YIM-9).",
-      "already_configured": "This callsign is already configured."
+      "already_configured": "This callsign is already configured.",
+      "invalid_baudrate": "Enter a whole number greater than zero (e.g. 9600)."
     }
   },
   "selector": {
@@ -225,6 +247,13 @@
       "options": {
         "aprs_is": "APRS-IS (internet)",
         "kiss_tnc": "KISS TNC (RF)"
+      }
+    },
+    "kiss_connection": {
+      "options": {
+        "none": "None (disabled)",
+        "tcp": "TCP",
+        "serial": "Serial port"
       }
     },
     "transport": {
