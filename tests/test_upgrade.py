@@ -155,7 +155,9 @@ async def test_legacy_tcp_entry_resaved_in_options_flow_keeps_working(
         result["flow_id"], {"next_step_id": "kiss_tnc"}
     )
     assert result["step_id"] == "kiss_tnc"
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_KISS_RF_PATH: "WIDE1-1"}
+    )
     # Defaulted to TCP, so the TCP page comes next, prefilled with the saved host/port
     assert result["step_id"] == "kiss_tnc_tcp"
     defaults = {str(k): k.default() for k in result["data_schema"].schema}

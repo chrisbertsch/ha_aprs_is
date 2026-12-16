@@ -9,7 +9,7 @@
         },
         "data_description": {
           "callsign": "Your amateur radio callsign, optionally with SSID (e.g. KE5YIM or KE5YIM-1).",
-          "passcode": "Your APRS-IS passcode. Use -1 for receive-only mode (outbound actions will be disabled)."
+          "passcode": "Your APRS-IS passcode. Use -1 for receive-only on APRS-IS. Sending through a KISS TNC still works."
         }
       },
       "reconfigure": {
@@ -20,14 +20,15 @@
         },
         "data_description": {
           "callsign": "Your amateur radio callsign, optionally with SSID (e.g. KE5YIM or KE5YIM-1).",
-          "passcode": "Your APRS-IS passcode. Use -1 for receive-only mode (outbound actions will be disabled)."
+          "passcode": "Leave empty to keep the current passcode. A new passcode is required if the callsign changes (other than its SSID). Use -1 for receive-only on APRS-IS. Sending through a KISS TNC still works."
         }
       }
     },
     "error": {
       "cannot_connect": "Unable to connect to the APRS-IS server. Check hostname and port.",
       "invalid_callsign": "Invalid callsign format (e.g. KE5YIM or KE5YIM-1).",
-      "invalid_passcode": "Passcode must be a number between -1 and 99999."
+      "invalid_passcode": "Passcode must be a number between -1 and 99999.",
+      "passcode_required": "Enter the passcode for the new callsign."
     },
     "abort": {
       "already_configured": "This callsign is already configured."
@@ -58,7 +59,7 @@
         "data_description": {
           "host": "APRS-IS server hostname (e.g. rotate.aprs.net). Leave empty to disable the APRS-IS connection entirely.",
           "port": "APRS-IS server port.",
-          "event_rate_limit": "Maximum Home Assistant events fired per second per station. Set to 0 for unlimited. Entity state updates are never rate-limited."
+          "event_rate_limit": "Maximum received packets per second that fire Home Assistant events, across all stations. Set to 0 for unlimited. Entity state updates are never rate-limited."
         }
       },
       "kiss_tnc": {
@@ -71,7 +72,7 @@
         },
         "data_description": {
           "kiss_connection": "How the TNC is connected. Choose None to disable it.",
-          "kiss_rf_path": "AX.25 digipeater path for outbound RF packets (e.g. WIDE1-1,WIDE2-1).",
+          "kiss_rf_path": "AX.25 digipeater path for outbound RF packets (e.g. WIDE1-1,WIDE2-1). Leave empty to transmit direct, without digipeaters.",
           "tx_primary": "Which transport to use first for outbound packets. The other is used as fallback if the primary is unavailable."
         }
       },
@@ -109,7 +110,7 @@
         },
         "data_description": {
           "beacon_interval": "How often to transmit a position beacon. Set to 0 to disable.",
-          "beacon_comment": "Free-text comment appended to the position packet.",
+          "beacon_comment": "Free-text comment appended to the position packet. Leave empty for no comment.",
           "beacon_symbol": "Two-character APRS symbol (table + code). Examples: /- = house, /> = car, /k = truck.",
           "beacon_transport": "Which transport to use for the beacon. Auto respects the TX primary setting. Both sends on APRS-IS and KISS TNC simultaneously."
         }
@@ -211,7 +212,7 @@
         "data_description": {
           "wx_beacon_interval": "Automatically transmit a weather report at this interval. Set to 0 to disable.",
           "wx_beacon_from_call": "Callsign to send the beacon as (e.g. KE5YIM-13). Leave blank to use the login callsign.",
-          "wx_beacon_comment": "Free-text comment appended to the weather packet. Defaults to \"Home Assistant\".",
+          "wx_beacon_comment": "Free-text comment appended to the weather packet. Defaults to \"Home Assistant\". Leave empty for no comment.",
           "wx_beacon_latitude": "Override the WX station latitude. Leave blank to use the Home Assistant home location.",
           "wx_beacon_longitude": "Override the WX station longitude. Leave blank to use the Home Assistant home location.",
           "wx_ent_temp": "Any temperature sensor (°C, °F, K). Converted to °F for the packet.",

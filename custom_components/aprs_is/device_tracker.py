@@ -18,7 +18,7 @@ from .const import (
     PACKET_TYPE_POSITION,
     POSITION_TYPE_DEVICE_TRACKER,
 )
-from .coordinator import AprsIsCoordinator
+from .coordinator import CONNECTION_STATUS_TYPES, AprsIsCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class AprsDeviceTracker(TrackerEntity):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.connected
+        return self.coordinator.any_connected
 
     @property
     def latitude(self) -> float | None:
@@ -91,7 +91,7 @@ class AprsDeviceTracker(TrackerEntity):
         return self._extra
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
 

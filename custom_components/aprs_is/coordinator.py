@@ -119,6 +119,9 @@ from .totp import TotpStore, base_callsign, split_code
 
 _LOGGER = logging.getLogger(__name__)
 
+# Callback types sent when either transport connects or disconnects
+CONNECTION_STATUS_TYPES = ("connection_status", "kiss_connection_status")
+
 _DEDUP_TTL = 7200         # expire seen message IDs after 2 hours
 _KEEPALIVE_INTERVAL = 60  # send #keepalive every 60 s
 _RECONNECT_MAX = 300      # cap backoff at 5 min
@@ -279,6 +282,25 @@ class AprsIsCoordinator:
     def kiss_connected(self) -> bool:
         return self._kiss_connected
 
+    @property
+    def any_connected(self) -> bool:
+        """True while packets can arrive over at least one transport."""
+        return self._connected or self._kiss_connected
+
+    def _can_transmit(self, transport: str) -> bool:
+        """True if a packet sent with this transport setting can go out now."""
+        aprs_is = (
+            self._connected
+            and self._writer is not None
+            and int(self.entry.data[CONF_PASSCODE]) != RECEIVE_ONLY_PASSCODE
+        )
+        kiss = self.kiss_configured and self._kiss_connected
+        if transport == TX_PRIMARY_APRS_IS:
+            return aprs_is
+        if transport == TX_PRIMARY_KISS:
+            return kiss
+        return aprs_is or kiss
+
     def is_my_callsign(self, callsign: str) -> bool:
         """True if callsign shares the same base as the login callsign."""
         return self.callsign.upper().split("-")[0] == callsign.upper().split("-")[0]
@@ -289,18 +311,14 @@ class AprsIsCoordinator:
 
     async def async_start(self) -> None:
         self._shutdown = False
+        self._start_tasks()
+
+    def _start_tasks(self) -> None:
+        """Start the loops for the configured transports, and the beacons."""
         if self.aprs_is_configured:
             self._connect_task = self.hass.async_create_background_task(
                 self._connection_loop(),
                 name=f"{DOMAIN}_conn_{self.callsign}",
-            )
-            self._beacon_task = self.hass.async_create_background_task(
-                self._beacon_loop(),
-                name=f"{DOMAIN}_beacon_{self.callsign}",
-            )
-            self._wx_beacon_task = self.hass.async_create_background_task(
-                self._wx_beacon_loop(),
-                name=f"{DOMAIN}_wx_beacon_{self.callsign}",
             )
         else:
             _LOGGER.info("APRS-IS: host not configured — APRS-IS connection disabled")
@@ -308,6 +326,15 @@ class AprsIsCoordinator:
             self._kiss_connect_task = self.hass.async_create_background_task(
                 self._kiss_connection_loop(),
                 name=f"{DOMAIN}_kiss_{self.callsign}",
+            )
+        if self.aprs_is_configured or self.kiss_configured:
+            self._beacon_task = self.hass.async_create_background_task(
+                self._beacon_loop(),
+                name=f"{DOMAIN}_beacon_{self.callsign}",
+            )
+            self._wx_beacon_task = self.hass.async_create_background_task(
+                self._wx_beacon_loop(),
+                name=f"{DOMAIN}_wx_beacon_{self.callsign}",
             )
 
     async def async_stop(self) -> None:
@@ -328,59 +355,36 @@ class AprsIsCoordinator:
         await self._close_kiss_connection()
 
     async def async_reconnect(self) -> None:
-        """Cancel the current connection and immediately start a new one.
+        """Drop the current connections and start again with the current options.
 
         Used when options change so the updated filter string takes effect
         without restarting the whole integration.
         """
-        if self._beacon_task:
-            self._beacon_task.cancel()
-            try:
-                await self._beacon_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._beacon_task = None
-        if self._wx_beacon_task:
-            self._wx_beacon_task.cancel()
-            try:
-                await self._wx_beacon_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._wx_beacon_task = None
-        if self._keepalive_task:
-            self._keepalive_task.cancel()
-            self._keepalive_task = None
-        if self._connect_task:
-            self._connect_task.cancel()
-            try:
-                await self._connect_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        for task in (
+            self._beacon_task,
+            self._wx_beacon_task,
+            self._keepalive_task,
+            self._connect_task,
+            self._kiss_connect_task,
+        ):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+        self._beacon_task = None
+        self._wx_beacon_task = None
+        self._keepalive_task = None
+        self._connect_task = None
+        self._kiss_connect_task = None
         await self._close_connection()
-        self._connect_task = self.hass.async_create_background_task(
-            self._connection_loop(),
-            name=f"{DOMAIN}_conn_{self.callsign}",
-        )
-        self._beacon_task = self.hass.async_create_background_task(
-            self._beacon_loop(),
-            name=f"{DOMAIN}_beacon_{self.callsign}",
-        )
-        self._wx_beacon_task = self.hass.async_create_background_task(
-            self._wx_beacon_loop(),
-            name=f"{DOMAIN}_wx_beacon_{self.callsign}",
-        )
-        if self._kiss_connect_task:
-            self._kiss_connect_task.cancel()
-            try:
-                await self._kiss_connect_task
-            except (asyncio.CancelledError, Exception):
-                pass
         await self._close_kiss_connection()
-        if self.kiss_configured:
-            self._kiss_connect_task = self.hass.async_create_background_task(
-                self._kiss_connection_loop(),
-                name=f"{DOMAIN}_kiss_{self.callsign}",
-            )
+        # A transport that was just disabled has no loop left to report that it
+        # is down, so tell the entities here.
+        self._notify_callbacks({"type": "connection_status"})
+        self._notify_callbacks({"type": "kiss_connection_status"})
+        self._start_tasks()
 
     def register_callback(self, cb: Callable[[dict], None]) -> Callable[[], None]:
         """Register for packet/state updates. Returns an unregister callable."""
@@ -526,7 +530,10 @@ class AprsIsCoordinator:
             _LOGGER.debug("APRS position beacon failed: %s", exc)
 
     async def _beacon_loop(self) -> None:
-        """Send a position beacon on connect, then repeat at the configured interval."""
+        """Send a position beacon on connect, then repeat at the configured interval.
+
+        A beacon that is due while its transport is down goes out on reconnect.
+        """
         interval_min = int(
             self.entry.options.get(CONF_BEACON_INTERVAL, DEFAULT_BEACON_INTERVAL)
         )
@@ -534,23 +541,13 @@ class AprsIsCoordinator:
             return
         interval_sec = interval_min * 60
 
-        # Wait for the initial connection, then beacon immediately.
-        while not self._shutdown and not self._connected:
-            try:
-                await asyncio.sleep(1)
-            except asyncio.CancelledError:
-                return
-        if not self._shutdown:
-            await self._send_beacon()
+        transport = self.entry.options.get(CONF_BEACON_TRANSPORT, TRANSPORT_AUTO)
 
-        # Then repeat at the configured interval.
         while not self._shutdown:
-            try:
-                await asyncio.sleep(interval_sec)
-            except asyncio.CancelledError:
-                return
-            if self._connected:
-                await self._send_beacon()
+            while not self._can_transmit(transport):
+                await asyncio.sleep(1)
+            await self._send_beacon()
+            await asyncio.sleep(interval_sec)
 
     async def _send_wx_beacon(self) -> None:
         opts = self.entry.options
@@ -632,21 +629,13 @@ class AprsIsCoordinator:
             return
         interval_sec = interval_min * 60
 
-        while not self._shutdown and (not self._connected or not self.hass.is_running):
-            try:
-                await asyncio.sleep(1)
-            except asyncio.CancelledError:
-                return
-        if not self._shutdown:
-            await self._send_wx_beacon()
+        transport = self.entry.options.get(CONF_WX_BEACON_TRANSPORT, TRANSPORT_AUTO)
 
         while not self._shutdown:
-            try:
-                await asyncio.sleep(interval_sec)
-            except asyncio.CancelledError:
-                return
-            if self._connected:
-                await self._send_wx_beacon()
+            while not self.hass.is_running or not self._can_transmit(transport):
+                await asyncio.sleep(1)
+            await self._send_wx_beacon()
+            await asyncio.sleep(interval_sec)
 
     async def _message_retry_loop(
         self, packet: str, sender: str, msgid: str,
@@ -741,13 +730,13 @@ class AprsIsCoordinator:
         # Send login line (filter included inline)
         filter_str = self._build_filter()
         integration = await async_get_integration(self.hass, DOMAIN)
-        login = (
-            f"user {self.callsign} pass {passcode} "
-            f"vers {APRS_SOFTWARE_NAME} {integration.version}"
-        )
+        version = f"vers {APRS_SOFTWARE_NAME} {integration.version}"
         if filter_str:
-            login += f" {filter_str}"
-        await self._raw_write(login)
+            version += f" {filter_str}"
+        await self._raw_write(
+            f"user {self.callsign} pass {passcode} {version}",
+            log_line=f"user {self.callsign} pass ***** {version}",
+        )
 
         # Read login response
         resp = (
@@ -1304,9 +1293,10 @@ class AprsIsCoordinator:
             },
         )
 
-    async def _raw_write(self, line: str) -> None:
+    async def _raw_write(self, line: str, log_line: str | None = None) -> None:
+        """Send a line. Pass log_line when the line itself holds a secret."""
         async with self._write_lock:
-            _LOGGER.debug("APRS-IS TX: %s", line)
+            _LOGGER.debug("APRS-IS TX: %s", log_line or line)
             self._writer.write(f"{line}\r\n".encode())
             await self._writer.drain()
 
@@ -1551,16 +1541,24 @@ def _build_wx_packet(
     lat = _lat_to_aprs(lat_override if lat_override is not None else hass.config.latitude)
     lon = _lon_to_aprs(lon_override if lon_override is not None else hass.config.longitude)
 
-    wind_dir = int(data.get("wind_dir") or 0)
-    wind_speed = int(data.get("wind_speed_mph") or 0)
-    wind_gust = int(data.get("wind_gust_mph") or 0)
+    # Missing wind is sent as dots ("no data"): the fields are fixed in the format.
+    def _wind(key: str) -> str:
+        value = data.get(key)
+        return f"{int(value):03d}" if value is not None else "..."
 
     temp_f = data.get("temperature_f")
     temp_str = f"t{int(temp_f):03d}" if temp_f is not None else "t..."
 
-    rain_1h = int(data.get("rain_1h_hundredths") or 0)
-    rain_24h = int(data.get("rain_24h_hundredths") or 0)
-    rain_mn = int(data.get("rain_midnight_hundredths") or 0)
+    # Rain fields are optional, so leave out the ones without data.
+    rain_str = "".join(
+        f"{prefix}{int(value):03d}"
+        for prefix, key in (
+            ("r", "rain_1h_hundredths"),
+            ("p", "rain_24h_hundredths"),
+            ("P", "rain_midnight_hundredths"),
+        )
+        if (value := data.get(key)) is not None
+    )
 
     humidity = data.get("humidity")
     if humidity is not None:
@@ -1581,10 +1579,10 @@ def _build_wx_packet(
 
     body = (
         f"@{ts}{lat}/{lon}_"
-        f"{wind_dir:03d}/{wind_speed:03d}"
-        f"g{wind_gust:03d}"
+        f"{_wind('wind_dir')}/{_wind('wind_speed_mph')}"
+        f"g{_wind('wind_gust_mph')}"
         f"{temp_str}"
-        f"r{rain_1h:03d}p{rain_24h:03d}P{rain_mn:03d}"
+        f"{rain_str}"
         f"{hum_str}"
         f"{baro_str}"
         f"{lum_str}"

@@ -4,6 +4,7 @@ Runs the real coordinator against a fake APRS-IS server on a local TCP port.
 """
 import asyncio
 import json
+import logging
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant
@@ -21,7 +22,10 @@ from custom_components.aprs_is.const import (
 _MANIFEST = Path(__file__).parent.parent / "custom_components" / DOMAIN / "manifest.json"
 
 
-async def test_login_line_uses_manifest_version(hass: HomeAssistant, socket_enabled) -> None:
+async def test_login_line_uses_manifest_version(
+    hass: HomeAssistant, socket_enabled, caplog
+) -> None:
+    caplog.set_level(logging.DEBUG)
     login = asyncio.get_running_loop().create_future()
 
     async def server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -55,6 +59,10 @@ async def test_login_line_uses_manifest_version(hass: HomeAssistant, socket_enab
             line = await login
         version = json.loads(_MANIFEST.read_text())["version"]
         assert line.startswith(f"user KE5YIM pass 12345 vers {APRS_SOFTWARE_NAME} {version}")
+
+        # The debug log shows the login line, but not the passcode
+        assert "user KE5YIM pass ***** vers" in caplog.text
+        assert "pass 12345" not in caplog.text
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

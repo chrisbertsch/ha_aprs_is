@@ -22,7 +22,7 @@ from .const import (
     PACKET_TYPE_WEATHER,
     POSITION_TYPE_GEO_LOCATION,
 )
-from .coordinator import AprsIsCoordinator
+from .coordinator import CONNECTION_STATUS_TYPES, AprsIsCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ class AprsGeolocationEntity(GeolocationEvent):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.connected
+        return self.coordinator.any_connected
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -149,7 +149,7 @@ class AprsGeolocationEntity(GeolocationEvent):
     # ------------------------------------------------------------------
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
 
