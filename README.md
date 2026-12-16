@@ -280,7 +280,7 @@ data:
   transport: both           # optional
 ```
 
-All fields are optional. Any entity that is unavailable or has an unknown state is silently omitted from the packet.
+All fields are optional. Values from unavailable or non-numeric entities are left out of the packet, or sent as "no data" where the APRS format requires the field (such as wind).
 
 ### `aprs_is.send_position`
 
