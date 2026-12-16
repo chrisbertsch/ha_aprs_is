@@ -5,7 +5,7 @@ Connect Home Assistant to the [APRS-IS](http://www.aprs-is.net/) network (Automa
 ## Requirements
 
 - Home Assistant 2026.8 or later
-- A valid amateur radio callsign and APRS-IS passcode
+- A valid amateur radio callsign, and an APRS-IS passcode to transmit through APRS-IS
 - Use passcode `-1` for receive-only mode on APRS-IS (outbound still works via KISS TNC if configured)
 - Optional: a KISS TNC, reachable over TCP (e.g. Direwolf with `KISSPORT 8001`) or a serial port (RS-232/USB on the HA host, or remotely through an ESPHome serial proxy)
 
@@ -44,9 +44,9 @@ Go to **Settings → Devices & Services → Add Integration** and search for **A
 | Field | Description |
 |---|---|
 | Callsign | Your login callsign, optionally with SSID (e.g. `KE5YIM` or `KE5YIM-1`) |
-| Passcode | Your APRS-IS passcode. Use `-1` for receive-only |
+| Passcode | Your APRS-IS passcode. Use `-1` for receive-only on APRS-IS, or if you only use a KISS TNC |
 
-The login callsign is used only to authenticate the connection and receive inbound messages. All stations are configured separately in Options. To change callsign or passcode later, use **Reconfigure** from the integration's `⋮` menu.
+The login callsign is used only to authenticate the connection and receive inbound messages. All stations are configured separately in Options. To change callsign or passcode later, use **Reconfigure** from the integration's `⋮` menu. The stored passcode isn't shown there: leave the field empty to keep it. If the callsign changes (other than its SSID), enter the new callsign's passcode.
 
 ## Options
 
@@ -58,7 +58,7 @@ Open the integration and click **Configure** to access the multi-step options me
 |---|---|
 | Server | APRS-IS server hostname (default: `rotate.aprs.net`). Leave empty to disable APRS-IS and use KISS TNC only |
 | Port | TCP port (default: `14580`) |
-| Event rate limit | Max HA events fired per second per station. `0` = unlimited (default) |
+| Event rate limit | Max received packets per second that fire HA events, across all stations. `0` = unlimited (default) |
 
 ### KISS TNC
 
@@ -67,7 +67,7 @@ Connect a KISS TNC to receive APRS packets from RF simultaneously with APRS-IS a
 | Option | Description |
 |---|---|
 | Connection | `None` (disabled), `TCP`, or `Serial port`. A second page then asks for the connection details |
-| RF digipeater path | AX.25 path for outbound RF packets (default: `WIDE1-1,WIDE2-1`) |
+| RF digipeater path | AX.25 path for outbound RF packets (default: `WIDE1-1,WIDE2-1`). Leave empty to transmit direct, without digipeaters |
 | Primary transmit transport | Which transport to use first for outbound packets. The other is used as automatic fallback if the primary is unavailable |
 
 **TCP** (e.g. Direwolf):
@@ -122,7 +122,7 @@ Periodically transmit a position report for the login callsign using the Home As
 | Option | Description |
 |---|---|
 | Beacon interval | Transmit every N minutes. `0` = disabled |
-| Comment | Free-text comment appended to the position packet. Defaults to "Home Assistant" |
+| Comment | Free-text comment appended to the position packet. Defaults to "Home Assistant". Leave empty for no comment |
 | APRS symbol | Two-character symbol (table + code). Examples: `/-` = house (default), `/>` = car, `/k` = truck |
 | Transport | Which transport to use: `auto` (default), `both`, `aprs_is`, or `kiss_tnc` |
 
@@ -154,7 +154,7 @@ Automatically transmit an APRS weather report on a schedule using your Home Assi
 |---|---|
 | Beacon interval | Transmit every N minutes. `0` = disabled |
 | From callsign | Callsign to send the beacon as (e.g. `KE5YIM-13`). Leave blank to use the login callsign |
-| Comment | Free-text comment appended to the packet. Defaults to "Home Assistant" |
+| Comment | Free-text comment appended to the packet. Defaults to "Home Assistant". Leave empty for no comment |
 | Latitude / Longitude override | Override the WX station coordinates. Defaults to the HA home location |
 | Temperature sensor | Any °C / °F / K sensor — converted automatically |
 | Humidity sensor | Relative humidity sensor (%) |
@@ -167,7 +167,7 @@ Automatically transmit an APRS weather report on a schedule using your Home Assi
 | Max data age | How stale the sentinel entity (or any configured sensor entity) can be before the beacon is skipped |
 | Transport | Which transport to use: `auto` (default), `both`, `aprs_is`, or `kiss_tnc` |
 
-All sensor fields are optional. Unavailable or non-numeric entities are silently omitted from the packet.
+All sensor fields are optional. Values from unavailable or non-numeric entities are left out of the packet, or sent as "no data" where the APRS format requires the field (such as wind).
 
 ### Message authentication (TOTP)
 
@@ -280,7 +280,7 @@ data:
   transport: both           # optional
 ```
 
-All fields are optional. Any entity that is unavailable or has an unknown state is silently omitted from the packet.
+All fields are optional. Values from unavailable or non-numeric entities are left out of the packet, or sent as "no data" where the APRS format requires the field (such as wind).
 
 ### `aprs_is.send_position`
 
@@ -467,8 +467,5 @@ The integration automatically builds a server-side filter to minimize incoming p
 
 - `b/` — packets FROM your configured stations and weather stations
 - `g/` — messages addressed TO your login callsign
-- `r/` — range filter centred on your HA location (if radius > 0)
-
-Extra terms from **Global Settings → Extra filter terms** are appended verbatim.
 
 The KISS TNC has no server-side filter. The integration applies the same logic locally: only packets FROM configured stations or messages addressed TO the login callsign are processed; all others are silently dropped.

@@ -43,6 +43,12 @@ The callsign used to log in to APRS-IS (e.g. `KE5YIM` or `KE5YIM-1`). SSID is op
 ### entry.data vs entry.options
 `entry.data` holds only the two true credentials: `callsign` and `passcode`. Everything else — including `host` and `port` — lives in `entry.options` and is changed via the options flow. This is intentional: host/port are connection behaviour, not identity. The coordinator reads host/port from `entry.options` with defaults (`rotate.aprs.net:14580`). `aprs_is_configured` checks `entry.options.get(CONF_HOST)`.
 
+### Passcode handling
+The passcode is never logged or sent back to the frontend. The login line is sent with `_write_line()`, which never logs, and a masked version is logged separately. Everything else goes through `_raw_write()`, which logs the line. Both config flow steps use a password `TextSelector` and `_validate_passcode()`, and the passcode is stored as an int. In the reconfigure step a blank passcode keeps the stored one, unless the base callsign changes: the passcode is derived from it, so a new one is required (`passcode_required`).
+
+### Options fields that can be empty
+Use `_optional(key, value)` in `config_flow.py` (a `suggested_value`), never `default=`. The frontend leaves a cleared field out of the submitted data, so a `default` silently puts the old value back. Read such fields with `user_input.get(key, "")`. An empty host disables APRS-IS, an empty RF path transmits direct, and an empty beacon comment sends none.
+
 ### Options flow menu order
 `aprs_is` → `kiss_tnc` (→ `kiss_tnc_tcp` or `kiss_tnc_serial`) → `station_beacon` → `wx_beacon` → `stations` → `weather_stations` → `totp` (→ `add_totp` → `totp_confirm`, `remove_totp`, or `totp_settings`). This groups by function: connections first, then outbound beacons, then inbound station tracking, then message authentication.
 
@@ -62,6 +68,8 @@ ACK receipt and retry are **transport-agnostic**: an ACK arriving via either APR
 
 ### Push-based coordinator (not DataUpdateCoordinator)
 `AprsIsCoordinator` runs two independent persistent TCP listener loops — one for APRS-IS and one for the optional KISS TNC — each with exponential backoff reconnect (5s → 300s). Both loops run concurrently and feed the same entity callback pipeline via `_process_packet()`. Entities register callbacks and are notified on each packet. There is no polling.
+
+Either transport can run without the other. `_start_tasks()` is the only place that starts loops, used by both `async_start()` and `async_reconnect()`. `async_reconnect()` also notifies entities that both transports are down, because a transport that was just disabled has no loop left to do so. Per-callsign entities are available while `coordinator.any_connected` and must refresh on both `CONNECTION_STATUS_TYPES`. The connection device's packet and message counters follow APRS-IS only. The beacon loops run when either transport is configured and wait for `_can_transmit(transport)`, so a beacon that is due during an outage goes out on reconnect.
 
 ### KISS TNC transport (`kiss.py`)
 Pure-Python KISS framing and AX.25 UI encode/decode with no third-party dependencies. Used by the coordinator for both inbound frame parsing and outbound packet encoding.
@@ -106,7 +114,7 @@ Actions are registered once in `async_setup` (hence `CONFIG_SCHEMA = cv.config_e
 
 `send_wx_report` takes raw values in specific units (°F, mph, hundredths-of-inch, etc.) — useful with templates.
 
-`send_wx_report_from_entities` takes HA entity IDs; the handler in `__init__.py` reads each entity's state and `unit_of_measurement` and converts using `homeassistant.util.unit_conversion` (`TemperatureConverter`, `PressureConverter`, `SpeedConverter`). Rain is converted with simple math (mm → hundredths of an inch). Unavailable or non-numeric entities are silently skipped.
+`send_wx_report_from_entities` takes HA entity IDs; the handler in `__init__.py` reads each entity's state and `unit_of_measurement` and converts using `homeassistant.util.unit_conversion` (`TemperatureConverter`, `PressureConverter`, `SpeedConverter`). Rain is converted with simple math (mm → hundredths of an inch). Unavailable or non-numeric entities are silently skipped. `_build_wx_packet()` never turns a missing value into 0: missing wind is sent as dots (`.../...g...`) and missing rain fields are left out.
 
 `send_position` sends a standard APRS position report (`!` packet). Speed is taken in mph and converted to knots for the course/speed data extension. Altitude goes in the comment as `/A=XXXXXX` (feet). Symbol defaults to `/>` (car).
 
@@ -193,12 +201,14 @@ Do **not** install the old `pytest-homeassistant-custom-component` alongside it 
 - KISS over serial (`tests/test_kiss_serial.py`): connection-type resolution including legacy entries, `kiss_configured`, a real serialx round-trip (RX and TX) through a `socket://` URL against a local TCP server, the KISS options sub-steps (TCP / serial / none), and the KISS device model label
 - TOTP (`tests/test_totp.py`): RFC 6238 vectors, the window edges, `split_code`. Coordinator handling covers valid, replayed, older-after-newer, SSIDs, not configured, missing, invalid, lockout and its expiry, independent users, radio-retry duplicates (ACKed, not counted as failures), and the fields on both events. Hardening covers: a spoofed msgid not blocking the real message, copies without a msgid deduped, escalating lockouts (cap, reset on valid, survives restart), security notifications (lockout once, replay, none for duplicates/invalid), and the window option (default 3 min, shorter, longer, options-flow save). Also covered: persistence across a new coordinator, the private store, the options-flow enroll (QR data, wrong/right code, options unchanged, no reload) plus duplicate, remove and the not-loaded abort, and the blueprint end to end (runs once, ignores duplicate/replayed/other commands, allowed-callsigns filter)
 - `coordinator.py` HA-coupled logic — `_build_filter`, `_tx_order`, `_send`, `_handle_kiss_line`, `is_my_callsign`, `_is_duplicate_message`, `_check_rate_limit`, `_next_msg_id` (`tests/test_coordinator.py`)
-- APRS-IS login line (`tests/test_login.py`): the real coordinator logs in to a fake APRS-IS server on a local TCP port and reports the version from `manifest.json` (read at connect time via `async_get_integration`, so the release workflow's manifest bump is the only version to update)
+- APRS-IS login line (`tests/test_login.py`; also checks the passcode is masked in the debug log): the real coordinator logs in to a fake APRS-IS server on a local TCP port and reports the version from `manifest.json` (read at connect time via `async_get_integration`, so the release workflow's manifest bump is the only version to update)
+- KISS TNC without APRS-IS (`tests/test_kiss_only.py`): entities and both beacons against a fake TNC, no APRS-IS loop after a reconnect, the disabled transport reported to entities, `_can_transmit`, and transmitting with an empty RF path
+- Config and options fields (`tests/test_config_fields.py`): passcode validation, masking and keep/require rules, and clearing every optional field
 - End-to-end setup (`tests/test_setup.py`) — entry setup/unload with TCP mocked out, entity creation, device hierarchy (`via_device_id`), packets → entity state, options change (light path), reconfigure (full reload, connection device replaced), options/user flow entry points. An autouse fixture fails any test during which HA logs a "Detected that custom integration 'aprs_is' …" deprecation report, so new HA deprecations surface in CI.
 
 **What is NOT covered**:
 - Message retry loop (`_message_retry_loop`)
-- Most options-flow sub-steps (station add/edit/remove, beacons, KISS TNC form validation)
+- Most options-flow sub-steps (station add/edit/remove, KISS TNC form validation)
 - Service handler bodies (routing to the loaded coordinator and the not-loaded error are covered in `test_setup.py`; per-action argument handling is not)
 
 CI runs the full test suite on every push and PR (`.github/workflows/validate.yml`, `test` job).

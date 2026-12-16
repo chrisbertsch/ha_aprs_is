@@ -29,17 +29,21 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BEACON_INTERVAL,
+    CONF_HOST,
+    CONF_PORT,
     CONF_STATIONS,
     CONF_WEATHER_STATIONS,
     CONF_WX_BEACON_INTERVAL,
     DEFAULT_BEACON_INTERVAL,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
     DEFAULT_WX_BEACON_INTERVAL,
     DOMAIN,
     KISS_CONNECTION_SERIAL,
     PACKET_TYPE_POSITION,
     PACKET_TYPE_WEATHER,
 )
-from .coordinator import AprsIsCoordinator
+from .coordinator import CONNECTION_STATUS_TYPES, AprsIsCoordinator
 from .symbols import aprs_symbol_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -194,6 +198,14 @@ class _AprsIsSensorBase(SensorEntity):
         self.async_write_ha_state()
 
 
+class _StationSensorBase(_AprsIsSensorBase):
+    """Base for per-callsign sensors, whose packets can arrive over either transport."""
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.any_connected
+
+
 # ---------------------------------------------------------------------------
 # Connection-level sensors
 # ---------------------------------------------------------------------------
@@ -220,8 +232,8 @@ class ConnectionSensor(_AprsIsSensorBase):
     def extra_state_attributes(self) -> dict[str, Any]:
         entry = self.coordinator.entry
         return {
-            "server": entry.data.get("host", "rotate.aprs.net"),
-            "port": entry.data.get("port", 14580),
+            "server": entry.options.get(CONF_HOST, DEFAULT_HOST),
+            "port": int(entry.options.get(CONF_PORT, DEFAULT_PORT)),
             "filter": self.coordinator.filter_string,
             "connected_since": self.coordinator.connected_at,
             "events_dropped": self.coordinator.events_dropped,
@@ -342,7 +354,7 @@ class BeaconLastSentSensor(_AprsIsSensorBase):
 # Per-callsign packet counters
 # ---------------------------------------------------------------------------
 
-class CallsignRxPacketsSensor(_AprsIsSensorBase):
+class CallsignRxPacketsSensor(_StationSensorBase):
     """Count of all packets received from a specific callsign."""
 
     _attr_name = "Packets Received"
@@ -370,7 +382,7 @@ class CallsignRxPacketsSensor(_AprsIsSensorBase):
         return self._count
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
         if "_type" not in data:
@@ -475,7 +487,7 @@ _WX_DESCRIPTIONS: tuple[_AprsWxDesc, ...] = (
 )
 
 
-class WeatherSensor(_AprsIsSensorBase):
+class WeatherSensor(_StationSensorBase):
     """One sensor entity for a single weather field from an APRS WX station."""
 
     def __init__(
@@ -499,7 +511,7 @@ class WeatherSensor(_AprsIsSensorBase):
         return self._value
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
         if data.get("_type") != PACKET_TYPE_WEATHER:
@@ -525,7 +537,7 @@ class WeatherSensor(_AprsIsSensorBase):
 
 
 
-class SymbolSensor(_AprsIsSensorBase):
+class SymbolSensor(_StationSensorBase):
     """Current APRS symbol for a tracked callsign, shown as a human-readable name."""
 
     _attr_name = "Symbol"
@@ -564,7 +576,7 @@ class SymbolSensor(_AprsIsSensorBase):
         }
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
         if data.get("_type") != self._packet_type:
@@ -579,7 +591,7 @@ class SymbolSensor(_AprsIsSensorBase):
             self.async_write_ha_state()
 
 
-class LastSeenSensor(_AprsIsSensorBase):
+class LastSeenSensor(_StationSensorBase):
     """Timestamp of the last packet received from a specific callsign."""
 
     _attr_name = "Last Seen"
@@ -606,7 +618,7 @@ class LastSeenSensor(_AprsIsSensorBase):
         return self._last
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
         if "_type" not in data:

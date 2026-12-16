@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import aprslib
 import pytest
 
 from custom_components.aprs_is.const import APRS_TOCALL
@@ -105,6 +106,27 @@ class TestBuildWxPacket:
     def test_wind_fields(self, hass):
         result = self._build(hass, {"wind_dir": 270, "wind_speed_mph": 12, "wind_gust_mph": 18})
         assert "270/012g018" in result
+
+    def test_missing_wind_sent_as_no_data(self, hass):
+        assert "_.../...g...t072" in self._build(hass, {"temperature_f": 72})
+        assert "_270/...g018" in self._build(hass, {"wind_dir": 270, "wind_gust_mph": 18})
+
+    def test_missing_rain_omitted(self, hass):
+        assert "t072h.." in self._build(hass, {"temperature_f": 72})
+        assert "t...p025h.." in self._build(hass, {"rain_24h_hundredths": 25})
+
+    def test_real_zeros_are_sent(self, hass):
+        result = self._build(hass, {
+            "wind_dir": 0, "wind_speed_mph": 0, "wind_gust_mph": 0,
+            "rain_1h_hundredths": 0, "rain_24h_hundredths": 0, "rain_midnight_hundredths": 0,
+        })
+        assert "000/000g000t...r000p000P000" in result
+
+    def test_missing_values_parse_as_missing(self, hass):
+        packet = aprslib.parse(self._build(hass, {"temperature_f": 77}))
+        assert packet["weather"] == {"temperature": pytest.approx(25.0)}
+        assert packet.get("speed") is None
+        assert packet.get("course") is None
 
     def test_rain_fields(self, hass):
         result = self._build(hass, {

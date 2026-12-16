@@ -269,7 +269,7 @@ async def test_reconfigure_new_callsign_reloads_and_replaces_connection_device(
 
     result = await entry.start_reconfigure_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_CALLSIGN: "ke5yim-1", CONF_PASSCODE: 12345}
+        result["flow_id"], {CONF_CALLSIGN: "ke5yim-1", CONF_PASSCODE: "12345"}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
@@ -290,7 +290,7 @@ async def test_reconfigure_passcode_only_reloads(hass, mock_network):
 
     result = await entry.start_reconfigure_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_CALLSIGN: "KE5YIM", CONF_PASSCODE: -1}
+        result["flow_id"], {CONF_CALLSIGN: "KE5YIM", CONF_PASSCODE: "-1"}
     )
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
@@ -309,7 +309,7 @@ async def test_reconfigure_to_existing_entry_aborts(hass, mock_network):
 
     result = await entry.start_reconfigure_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_CALLSIGN: "KE5YIM-5", CONF_PASSCODE: 12345}
+        result["flow_id"], {CONF_CALLSIGN: "KE5YIM-5", CONF_PASSCODE: "12345"}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"

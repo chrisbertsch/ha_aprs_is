@@ -75,7 +75,6 @@ from .const import (
     POSITION_TYPE_DEVICE_TRACKER,
     POSITION_TYPE_GEO_LOCATION,
     POSITION_TYPE_NONE,
-    RECEIVE_ONLY_PASSCODE,
     TOTP_WINDOW_MAX,
     TOTP_WINDOW_MIN,
     TRANSPORT_AUTO,
@@ -106,6 +105,7 @@ _WX_ENTITY_KEYS = (
 )
 
 _CALLSIGN_RE = re.compile(r"^[A-Z0-9]{3,7}(-[A-Z0-9]{1,2})?$", re.IGNORECASE)
+_PASSCODE_RE = re.compile(r"^(-1|[0-9]{1,5})$")
 
 
 def _base(callsign: str) -> str:
@@ -117,6 +117,29 @@ def _validate_callsign(callsign: str) -> str:
     if not _CALLSIGN_RE.match(callsign):
         raise ValueError("invalid_callsign")
     return callsign
+
+
+def _validate_passcode(passcode: str) -> int:
+    passcode = passcode.strip()
+    if not _PASSCODE_RE.match(passcode):
+        raise ValueError("invalid_passcode")
+    return int(passcode)
+
+
+def _optional(key: str, value: Any) -> vol.Optional:
+    """An optional field prefilled with value that the user can clear.
+
+    Not default=: the frontend leaves a cleared field out of the submitted data,
+    and a default would then put the old value back.
+    """
+    return vol.Optional(key, description={"suggested_value": value})
+
+
+_PASSCODE_SELECTOR = selector.TextSelector(
+    selector.TextSelectorConfig(
+        type=selector.TextSelectorType.PASSWORD, autocomplete="off"
+    )
+)
 
 
 # ---------------------------------------------------------------------------
@@ -138,31 +161,29 @@ class AprsIsConfigFlow(ConfigFlow, domain=DOMAIN):
                 callsign = _validate_callsign(user_input[CONF_CALLSIGN])
             except ValueError:
                 errors[CONF_CALLSIGN] = "invalid_callsign"
-            else:
+            try:
+                passcode = _validate_passcode(user_input[CONF_PASSCODE])
+            except ValueError:
+                errors[CONF_PASSCODE] = "invalid_passcode"
+            if not errors:
                 await self.async_set_unique_id(callsign)
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=callsign,
-                    data={
-                        CONF_CALLSIGN: callsign,
-                        CONF_PASSCODE: int(user_input[CONF_PASSCODE]),
-                    },
+                    data={CONF_CALLSIGN: callsign, CONF_PASSCODE: passcode},
                 )
 
+        suggested = (user_input or {}).get(CONF_CALLSIGN)
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_CALLSIGN): selector.TextSelector(
+                    vol.Required(
+                        CONF_CALLSIGN, description={"suggested_value": suggested}
+                    ): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
-                    vol.Required(
-                        CONF_PASSCODE, default=RECEIVE_ONLY_PASSCODE
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=-1, max=99999, mode=selector.NumberSelectorMode.BOX
-                        )
-                    ),
+                    vol.Required(CONF_PASSCODE): _PASSCODE_SELECTOR,
                 }
             ),
             errors=errors,
@@ -176,11 +197,22 @@ class AprsIsConfigFlow(ConfigFlow, domain=DOMAIN):
         current = entry.data
 
         if user_input is not None:
+            callsign = current[CONF_CALLSIGN]
             try:
                 callsign = _validate_callsign(user_input[CONF_CALLSIGN])
             except ValueError:
                 errors[CONF_CALLSIGN] = "invalid_callsign"
-            else:
+            # The stored passcode is never sent to the form; blank keeps it.
+            passcode = current[CONF_PASSCODE]
+            if entered := user_input.get(CONF_PASSCODE, "").strip():
+                try:
+                    passcode = _validate_passcode(entered)
+                except ValueError:
+                    errors[CONF_PASSCODE] = "invalid_passcode"
+            elif _base(callsign) != _base(current[CONF_CALLSIGN]):
+                # A passcode is derived from the base callsign.
+                errors[CONF_PASSCODE] = "passcode_required"
+            if not errors:
                 if callsign != entry.unique_id:
                     await self.async_set_unique_id(callsign)
                     self._abort_if_unique_id_configured()
@@ -189,28 +221,20 @@ class AprsIsConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry,
                     unique_id=callsign,
                     title=callsign,
-                    data={
-                        CONF_CALLSIGN: callsign,
-                        CONF_PASSCODE: int(user_input[CONF_PASSCODE]),
-                    },
+                    data={CONF_CALLSIGN: callsign, CONF_PASSCODE: passcode},
                 )
 
+        suggested = (user_input or current).get(CONF_CALLSIGN)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema(
                 {
                     vol.Required(
-                        CONF_CALLSIGN, default=current.get(CONF_CALLSIGN, "")
+                        CONF_CALLSIGN, description={"suggested_value": suggested}
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
-                    vol.Required(
-                        CONF_PASSCODE, default=current.get(CONF_PASSCODE, RECEIVE_ONLY_PASSCODE)
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=-1, max=99999, mode=selector.NumberSelectorMode.BOX
-                        )
-                    ),
+                    vol.Optional(CONF_PASSCODE): _PASSCODE_SELECTOR,
                 }
             ),
             errors=errors,
@@ -270,10 +294,7 @@ class AprsIsOptionsFlow(OptionsFlow):
             step_id="aprs_is",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(
-                        CONF_HOST,
-                        default=current.get(CONF_HOST, DEFAULT_HOST),
-                    ): selector.TextSelector(
+                    _optional(CONF_HOST, current.get(CONF_HOST, DEFAULT_HOST)): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
                     vol.Optional(
@@ -311,7 +332,7 @@ class AprsIsOptionsFlow(OptionsFlow):
             self._kiss_options = {
                 **current,
                 CONF_KISS_CONNECTION: conn,
-                CONF_KISS_RF_PATH: user_input.get(CONF_KISS_RF_PATH, DEFAULT_KISS_RF_PATH).strip(),
+                CONF_KISS_RF_PATH: user_input.get(CONF_KISS_RF_PATH, "").strip(),
                 CONF_TX_PRIMARY: user_input.get(CONF_TX_PRIMARY, DEFAULT_TX_PRIMARY),
             }
             if conn == KISS_CONNECTION_TCP:
@@ -334,10 +355,7 @@ class AprsIsOptionsFlow(OptionsFlow):
                             mode=selector.SelectSelectorMode.LIST,
                         )
                     ),
-                    vol.Optional(
-                        CONF_KISS_RF_PATH,
-                        default=current.get(CONF_KISS_RF_PATH, DEFAULT_KISS_RF_PATH),
-                    ): selector.TextSelector(
+                    _optional(CONF_KISS_RF_PATH, current.get(CONF_KISS_RF_PATH, DEFAULT_KISS_RF_PATH)): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
                     vol.Optional(
@@ -454,7 +472,7 @@ class AprsIsOptionsFlow(OptionsFlow):
             updated = {
                 **self.config_entry.options,
                 CONF_BEACON_INTERVAL: int(user_input.get(CONF_BEACON_INTERVAL, DEFAULT_BEACON_INTERVAL)),
-                CONF_BEACON_COMMENT: user_input.get(CONF_BEACON_COMMENT, DEFAULT_BEACON_COMMENT).strip(),
+                CONF_BEACON_COMMENT: user_input.get(CONF_BEACON_COMMENT, "").strip(),
                 CONF_BEACON_SYMBOL: user_input.get(CONF_BEACON_SYMBOL, DEFAULT_BEACON_SYMBOL).strip(),
                 CONF_BEACON_TRANSPORT: user_input.get(CONF_BEACON_TRANSPORT, TRANSPORT_AUTO),
             }
@@ -474,10 +492,7 @@ class AprsIsOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
-                        CONF_BEACON_COMMENT,
-                        default=current.get(CONF_BEACON_COMMENT, DEFAULT_BEACON_COMMENT),
-                    ): selector.TextSelector(
+                    _optional(CONF_BEACON_COMMENT, current.get(CONF_BEACON_COMMENT, DEFAULT_BEACON_COMMENT)): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
                     vol.Optional(
@@ -761,7 +776,7 @@ class AprsIsOptionsFlow(OptionsFlow):
                 new_options[CONF_WX_BEACON_FROM_CALL] = from_call
             else:
                 new_options.pop(CONF_WX_BEACON_FROM_CALL, None)
-            new_options[CONF_WX_BEACON_COMMENT] = user_input.get(CONF_WX_BEACON_COMMENT, "Home Assistant").strip()
+            new_options[CONF_WX_BEACON_COMMENT] = user_input.get(CONF_WX_BEACON_COMMENT, "").strip()
             for key in (CONF_WX_BEACON_LATITUDE, CONF_WX_BEACON_LONGITUDE):
                 if (val := user_input.get(key)) is not None:
                     new_options[key] = float(val)
@@ -783,14 +798,6 @@ class AprsIsOptionsFlow(OptionsFlow):
 
         current = self.config_entry.options
 
-        def _opt_num(key: str) -> vol.Optional:
-            v = current.get(key)
-            return vol.Optional(key, default=v) if v is not None else vol.Optional(key)
-
-        def _opt_entity(key: str) -> vol.Optional:
-            v = current.get(key)
-            return vol.Optional(key, default=v) if v else vol.Optional(key)
-
         return self.async_show_form(
             step_id="wx_beacon",
             data_schema=vol.Schema(
@@ -804,41 +811,35 @@ class AprsIsOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
-                        CONF_WX_BEACON_FROM_CALL,
-                        default=current.get(CONF_WX_BEACON_FROM_CALL, ""),
-                    ): selector.TextSelector(
+                    _optional(CONF_WX_BEACON_FROM_CALL, current.get(CONF_WX_BEACON_FROM_CALL, "")): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
-                    vol.Optional(
-                        CONF_WX_BEACON_COMMENT,
-                        default=current.get(CONF_WX_BEACON_COMMENT, "Home Assistant"),
-                    ): selector.TextSelector(
+                    _optional(CONF_WX_BEACON_COMMENT, current.get(CONF_WX_BEACON_COMMENT, "Home Assistant")): selector.TextSelector(
                         selector.TextSelectorConfig(autocomplete="off")
                     ),
-                    _opt_num(CONF_WX_BEACON_LATITUDE): selector.NumberSelector(
+                    _optional(CONF_WX_BEACON_LATITUDE, current.get(CONF_WX_BEACON_LATITUDE)): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=-90, max=90, step="any",
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    _opt_num(CONF_WX_BEACON_LONGITUDE): selector.NumberSelector(
+                    _optional(CONF_WX_BEACON_LONGITUDE, current.get(CONF_WX_BEACON_LONGITUDE)): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=-180, max=180, step="any",
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    _opt_entity(CONF_WX_ENT_TEMP): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_HUMIDITY): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_PRESSURE): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_WIND_DIR): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_WIND_SPEED): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_WIND_GUST): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_RAIN_1H): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_RAIN_24H): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_RAIN_MIDNIGHT): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_ENT_LUMINOSITY): selector.EntitySelector(),
-                    _opt_entity(CONF_WX_STALENESS_ENTITY): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_TEMP, current.get(CONF_WX_ENT_TEMP)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_HUMIDITY, current.get(CONF_WX_ENT_HUMIDITY)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_PRESSURE, current.get(CONF_WX_ENT_PRESSURE)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_WIND_DIR, current.get(CONF_WX_ENT_WIND_DIR)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_WIND_SPEED, current.get(CONF_WX_ENT_WIND_SPEED)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_WIND_GUST, current.get(CONF_WX_ENT_WIND_GUST)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_RAIN_1H, current.get(CONF_WX_ENT_RAIN_1H)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_RAIN_24H, current.get(CONF_WX_ENT_RAIN_24H)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_RAIN_MIDNIGHT, current.get(CONF_WX_ENT_RAIN_MIDNIGHT)): selector.EntitySelector(),
+                    _optional(CONF_WX_ENT_LUMINOSITY, current.get(CONF_WX_ENT_LUMINOSITY)): selector.EntitySelector(),
+                    _optional(CONF_WX_STALENESS_ENTITY, current.get(CONF_WX_STALENESS_ENTITY)): selector.EntitySelector(),
                     vol.Optional(
                         CONF_WX_STALENESS_MAX_AGE,
                         default=current.get(CONF_WX_STALENESS_MAX_AGE, DEFAULT_WX_STALENESS_MAX_AGE),

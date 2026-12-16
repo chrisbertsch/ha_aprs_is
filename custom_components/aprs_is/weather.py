@@ -17,7 +17,7 @@ from .const import (
     DOMAIN,
     PACKET_TYPE_WEATHER,
 )
-from .coordinator import AprsIsCoordinator
+from .coordinator import CONNECTION_STATUS_TYPES, AprsIsCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ class AprsWeatherEntity(WeatherEntity):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.connected
+        return self.coordinator.any_connected
 
     # ------------------------------------------------------------------
     # Condition — derived from rain and wind since APRS has no sky condition
@@ -143,7 +143,7 @@ class AprsWeatherEntity(WeatherEntity):
     # ------------------------------------------------------------------
 
     def _handle_callback(self, data: dict) -> None:
-        if data.get("type") == "connection_status":
+        if data.get("type") in CONNECTION_STATUS_TYPES:
             self.async_write_ha_state()
             return
 
