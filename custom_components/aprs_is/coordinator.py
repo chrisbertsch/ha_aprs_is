@@ -733,10 +733,9 @@ class AprsIsCoordinator:
         version = f"vers {APRS_SOFTWARE_NAME} {integration.version}"
         if filter_str:
             version += f" {filter_str}"
-        await self._raw_write(
-            f"user {self.callsign} pass {passcode} {version}",
-            log_line=f"user {self.callsign} pass ***** {version}",
-        )
+        # Not _raw_write: that logs the line, and this one holds the passcode
+        _LOGGER.debug("APRS-IS TX: user %s pass ***** %s", self.callsign, version)
+        await self._write_line(f"user {self.callsign} pass {passcode} {version}")
 
         # Read login response
         resp = (
@@ -1293,10 +1292,14 @@ class AprsIsCoordinator:
             },
         )
 
-    async def _raw_write(self, line: str, log_line: str | None = None) -> None:
-        """Send a line. Pass log_line when the line itself holds a secret."""
+    async def _raw_write(self, line: str) -> None:
+        """Log a line and send it to APRS-IS."""
+        _LOGGER.debug("APRS-IS TX: %s", line)
+        await self._write_line(line)
+
+    async def _write_line(self, line: str) -> None:
+        """Send a line to APRS-IS without logging it."""
         async with self._write_lock:
-            _LOGGER.debug("APRS-IS TX: %s", log_line or line)
             self._writer.write(f"{line}\r\n".encode())
             await self._writer.drain()
 
