@@ -11,6 +11,11 @@ on:
     - cron: "0 6 * * *"
   workflow_dispatch:
 
+# No job writes to the repository. hacs/action reads the repo through the
+# GitHub API, which contents: read covers.
+permissions:
+  contents: read
+
 jobs:
   hacs:
     name: HACS Validation
