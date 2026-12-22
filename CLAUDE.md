@@ -179,10 +179,10 @@ python -m pytest tests/ -v
 
 Install test deps if needed:
 ```
-pip install pytest-homeassistant==2026.12.1 aprslib==0.7.2 serialx==1.15.1 aiousbwatcher==1.1.2 aiohasupervisor==0.11.0
+pip install "pytest-homeassistant[bluetooth]==2026.12.1" aprslib==0.7.2
 ```
 
-`serialx`, `aiousbwatcher` and `aiohasupervisor` are requirements of HA's `usb` integration (and of `hassio`, which `usb` imports). `aprs_is` depends on `usb`, and `pytest-homeassistant` does not install integration requirements. When bumping `pytest-homeassistant`, take their versions from `homeassistant/components/usb/manifest.json` and `hassio/manifest.json` in that HA release.
+`serialx`, `aiousbwatcher` and `aiohasupervisor` are requirements of HA's `usb` integration (and of `hassio`, which `usb` imports). `aprs_is` depends on `usb`, and plain `pytest-homeassistant` does not install integration requirements. Keep the `[bluetooth]` extra: it pins all three, plus `habluetooth`, to the versions that HA release ships. Without it pip installs the newest `habluetooth`, which removed a function (`recover_adapter`) the package's autouse fixture patches, so every test errored.
 
 **Fixture name gotcha**: `pytest-homeassistant` has an autouse fixture called `mock_network`, and `test_setup.py` defines its own `mock_network`, which overrides it. Do not import that fixture into another test module: it would replace HA's autouse fixture there and silently stub out the coordinator in every test in that module. `test_kiss_serial.py` uses its own `no_io` fixture for this reason.
 
